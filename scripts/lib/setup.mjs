@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import { DEFAULT_API, VERSION } from './api.mjs';
 import { readCredentials, removeCredentials, sameServer, savedFor, writeCredentials } from './credentials.mjs';
-import { clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
+import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
 import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -200,6 +200,11 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
   if (installed) {
     report.push('Then start a new session in each tool, inside a git repo, and ask:');
     report.push('  "What does your Constella memory block say?"');
+    report.push('');
+    report.push('View memories & connect GitHub, Notion, Slack, Gmail, Drive or Calendar:');
+    report.push(`  Desktop app: ${DESKTOP_APP_URL}`);
+    report.push(`  Web app:     ${WEB_APP_URL}`);
+    report.push(found.email ? `  Sign in with the same email (${found.email}).` : '  Sign in with the same email you used above.');
     report.push('');
   }
   out(report.join('\n'));
