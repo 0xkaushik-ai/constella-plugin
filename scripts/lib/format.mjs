@@ -149,6 +149,9 @@ function scopeTag(src, showScope) {
   return `[team] `;
 }
 
+const BUILD_DOCS_LINE =
+  'Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
+
 function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {}) {
   const r = safeName(repo, 'owner/name');
   const to = safeName(saveTo, 'me');
@@ -157,11 +160,13 @@ function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {})
     return [
       `How to use: recall more with memory_recall(repo="${r}", scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". Update one with replaces=<id>.`,
       `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
+      BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
     `How to use: recall more with memory_recall(repo="${r}", query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). Update one with replaces=<id>.`,
     `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If the last handoff came from another tool, also pass replaces=<its id>.`,
+    BUILD_DOCS_LINE,
   ].join('\n');
 }
 
@@ -239,6 +244,7 @@ export function fallbackBlock({ repo, branch, compact = false }) {
     `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}), but its saved rules, decisions and last handoff were not loaded automatically.`,
     `Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch]) to load them.`,
     `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files").`,
+    BUILD_DOCS_LINE,
   ];
   if (compact) lines.push(compactLine(repo, branch));
   return lines.join('\n');

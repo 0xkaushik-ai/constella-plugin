@@ -74,6 +74,7 @@ describe('startBlock', () => {
     assert.ok(text.includes('memory_recall(repo="acme/widget"'));
     assert.ok(text.includes('to="me"'));
     assert.ok(text.includes('id="handoff:acme-widget@main"'));
+    assert.ok(text.includes('https://www.constella.app/dev/docs'));
     assert.ok(text.length <= START_CAP);
   });
 
@@ -125,10 +126,12 @@ describe('startBlock', () => {
 });
 
 describe('fallbackBlock and fileBlock', () => {
-  test('fallback is three lines, four after a compaction', () => {
-    assert.equal(fallbackBlock({ repo: 'a/b', branch: 'main' }).split('\n').length, 3);
-    assert.equal(fallbackBlock({ repo: 'a/b', branch: 'main', compact: true }).split('\n').length, 4);
-    assert.ok(fallbackBlock({ repo: 'a/b', branch: 'main' }).includes('memory_recall(repo="a/b", files=['));
+  test('fallback is four lines, five after a compaction', () => {
+    const plain = fallbackBlock({ repo: 'a/b', branch: 'main' });
+    assert.equal(plain.split('\n').length, 4);
+    assert.equal(fallbackBlock({ repo: 'a/b', branch: 'main', compact: true }).split('\n').length, 5);
+    assert.ok(plain.includes('memory_recall(repo="a/b", files=['));
+    assert.ok(plain.includes('https://www.constella.app/dev/docs'));
   });
 
   test('file block stays under its cap', () => {

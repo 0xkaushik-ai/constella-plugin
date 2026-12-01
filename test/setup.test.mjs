@@ -279,6 +279,7 @@ describe('constella setup', () => {
       assert.match(res.stdout, /^ok\s+claude\s+plugin installed; its memory tools, skills and hooks use your saved key/m);
       assert.match(res.stdout, /^ok\s+codex\s+plugin installed; the memory tools use your saved key/m);
       assert.match(res.stdout, /Only you can do this:\n\s+1\. Codex: start Codex, type \/hooks/);
+      assert.ok(res.stdout.includes('https://www.constella.app/dev/docs'));
       assert.ok(!res.stdout.includes(FAKE_KEY) && !res.stderr.includes(FAKE_KEY));
       assert.equal(readCredentials(box.env()).api_key, FAKE_KEY);
 

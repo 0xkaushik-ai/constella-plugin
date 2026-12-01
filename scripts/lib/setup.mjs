@@ -227,6 +227,9 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
     report.push(`  Web app:     ${WEB_APP_URL}`);
     report.push(found.email ? `  Sign in with the same email (${found.email}).` : '  Sign in with the same email you used above.');
     report.push('');
+    report.push('Integrating Constella into your own app, code, agents, or API (separate from coding-agent memory):');
+    report.push('  Docs:        https://www.constella.app/dev/docs');
+    report.push('');
   }
   out(report.join('\n'));
   return lines.some((l) => l.startsWith('FAIL')) ? 1 : 0;

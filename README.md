@@ -175,7 +175,7 @@ Handoff ids look like `handoff:acme-web-app@feat-login`: `handoff:` + repo (lowe
 - Claude Code, all hooks: add `"disableAllHooks": true` to your settings, or start one session with `claude --settings '{"disableAllHooks": true}'`. Claude Code cannot turn off one hook of a plugin by itself.
 - Codex: see [codex/README.md](codex/README.md#turn-the-hooks-off).
 
-The hooks never block the AI. On any problem (no key, no network, an error, too slow) the start hook prints a three-line reminder to call `memory_recall`, and the other hooks print nothing. The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
+The hooks never block the AI. On any problem (no key, no network, an error, too slow) the start hook prints a short reminder to call `memory_recall`, and the other hooks print nothing. The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
 
 ## Troubleshooting
 

@@ -1,6 +1,6 @@
 ---
 name: memory
-description: Constella memory, the one memory shared by all of the user's AI coding tools. Use it when starting work in a repo, when a decision, rule or lesson comes up or changes, when the user asks what was decided or what another tool did, and before stopping, pausing, switching tools, or right after a context compaction (save a handoff).
+description: Constella memory, the one memory shared by all of the user's AI coding tools. Use it when starting work in a repo, when a decision, rule or lesson comes up or changes, when the user asks what was decided or what another tool did, before stopping, pausing, switching tools, or right after a context compaction (save a handoff), or if the user wants to integrate Constella into their own app, code, agents, or API.
 ---
 
 # Constella memory
@@ -119,3 +119,12 @@ Team management runs through the Constella CLI (`node "[plugin folder]/scripts/c
   2. Run `node "[plugin folder]/scripts/constella.mjs" team invite <email> --team-name "<Name>"` (or `--team <team_id>` for an existing team they administer).
   3. Share the returned `invite_url` and 1-command `cli_command` (`npx -y github:Beemo-AI/constella-plugin setup --join <token>`) with the user, and offer to create/commit `.constella.json` (`node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>`) so every teammate who clones this repo gets shared memory automatically.
 - **Join a team:** If the user pastes an invite link/token (or asks to accept a pending invite from `team list`), run `node "[plugin folder]/scripts/constella.mjs" team join <link|token|team-id>`.
+
+## 11. Integrating Constella into an app, code, agents, or API
+
+This plugin is for tracking memories across the user's coding agents here (you) and collaborating with teammates in a repo. If the user is looking to integrate Constella into their app itself, inside their code, in their own agents, or as an API, that is separate from coding-agent memory here — refer to the Constella developer docs:
+
+- Developer docs: `https://www.constella.app/dev/docs`
+- Machine-readable docs index (fetch directly when researching): `https://www.constella.app/dev/docs/llms.txt`
+- Add memory to your app: `https://www.constella.app/dev/docs/build/overview` (quickstart: `https://www.constella.app/dev/docs/quickstart-app`)
+- HTTP API reference & SDKs: `https://www.constella.app/dev/docs/api-reference/introduction`

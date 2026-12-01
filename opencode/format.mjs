@@ -100,6 +100,9 @@ class BudgetLines {
   }
 }
 
+const BUILD_DOCS_GUIDANCE =
+  '- Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
+
 /**
  * Format the static session-start memory block (`<constella-memory>...</constella-memory>`).
  * Returns `{ text, shownIds }` so later turn recalls can skip already-shown memory IDs.
@@ -120,6 +123,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     '- Call `constella_recall` whenever the user asks about past work, people, clients, roles, decisions, or preferences not shown below.',
     '- Call `constella_fetch` with an item `id` to read the full text of any compact index entry below.',
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
+    BUILD_DOCS_GUIDANCE,
   ];
   if (recallMode === 'every_turn') {
     guidance.push('- Automatic per-turn recall is enabled; still call `constella_recall` for targeted or multi-entity lookups.');
@@ -211,6 +215,7 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     '- Call `constella_recall` at the start of work or whenever past context, rules, people, or decisions may help.',
     '- Call `constella_fetch` with an item `id` to read the full body of a recalled memory.',
     '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs (`scope="me"` for personal, `scope="workspace"` only when shared with the team).',
+    BUILD_DOCS_GUIDANCE,
     '</constella-memory>',
   ].join('\n');
 }

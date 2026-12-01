@@ -243,6 +243,7 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     assert.match(turn1.system[0].text, /UI Architecture Exercise/);
     assert.match(turn1.system[0].text, /Comp Band Q4/);
     assert.match(turn1.system[0].text, /\[id:idx-1\]/);
+    assert.match(turn1.system[0].text, /https:\/\/www\.constella\.app\/dev\/docs/);
     assert.doesNotMatch(turn1.system[0].text, /cps_secret_alice_token/);
 
     await handle.dispose();

@@ -111,7 +111,8 @@ describe('start (SessionStart)', () => {
       assert.ok(text.includes('Constella memory is connected for this repo (repo: acme/widget, branch: feat/login)'));
       assert.ok(text.includes('memory_recall(repo="acme/widget", files=['));
       assert.ok(text.includes('id="handoff:acme-widget@feat-login"'));
-      assert.equal(text.split('\n').length, 3);
+      assert.ok(text.includes('https://www.constella.app/dev/docs'));
+      assert.equal(text.split('\n').length, 4);
       assert.equal(api.requests.length, 0);
     } finally {
       await api.close();
