@@ -133,3 +133,63 @@ export function folderOf(relPath) {
   const dir = path.posix.dirname(relPath);
   return dir || '.';
 }
+
+const TEAM_ID_RE = /^(?:team:)?([A-Za-z0-9._-]{2,80})$/;
+
+/** Normalize a team id or `team:<id>` box string to canonical `team:<id>`, or '' when invalid. */
+export function normalizeTeamBox(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const match = raw.match(TEAM_ID_RE);
+  if (!match) return '';
+  return `team:${match[1]}`;
+}
+
+/**
+ * Read `<repoTop>/.constella.json` safely. Returns null when absent, unreadable, or lacking a valid `team`.
+ * Supported fields (no secrets):
+ *   { "team": "team:<id>", "repo": "acme/web", "save_to": "team:<id>" | "me" }
+ */
+export function readRepoConfig(repoTop) {
+  if (!repoTop || typeof repoTop !== 'string') return null;
+  const file = path.join(repoTop, '.constella.json');
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const team = normalizeTeamBox(raw.team);
+    if (!team) return null;
+    const repo = typeof raw.repo === 'string' ? normalizeRepo(raw.repo) : '';
+    let saveTo = team;
+    if (typeof raw.save_to === 'string' && raw.save_to.trim()) {
+      const cleaned = raw.save_to.trim().toLowerCase();
+      if (cleaned === 'me' || cleaned === 'personal') saveTo = 'me';
+      else {
+        const box = normalizeTeamBox(raw.save_to);
+        if (box) saveTo = box;
+      }
+    }
+    const teamName = typeof raw.team_name === 'string' ? raw.team_name.trim().slice(0, 80) : '';
+    return { team, repo, saveTo, teamName, file };
+  } catch {
+    return null;
+  }
+}
+
+/** Write `<repoTop>/.constella.json` atomically. Returns the written file path, or '' on failure. */
+export function writeRepoConfig(repoTop, { team, repo = '', saveTo = '' } = {}) {
+  const box = normalizeTeamBox(team);
+  if (!repoTop || !box) return '';
+  const file = path.join(repoTop, '.constella.json');
+  const payload = { team: box };
+  const normRepo = normalizeRepo(repo);
+  if (normRepo) payload.repo = normRepo;
+  if (saveTo && saveTo.trim().toLowerCase() === 'me') payload.save_to = 'me';
+  else if (saveTo) {
+    const saveBox = normalizeTeamBox(saveTo);
+    if (saveBox && saveBox !== box) payload.save_to = saveBox;
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, file);
+  return file;
+}

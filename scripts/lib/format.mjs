@@ -140,9 +140,25 @@ export function compactLine(repo, branch) {
   return `Context was just compacted. If a handoff for this work is not saved yet, save one now: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ...").`;
 }
 
-function howToUse(repo, branch, saveTo) {
+function scopeTag(src, showScope) {
+  if (!showScope) return '';
+  const raw = oneLine(src.box || src.box_label || src.scope || '');
+  if (!raw) return '';
+  const low = raw.toLowerCase();
+  if (low === 'me' || low === 'personal') return '[personal] ';
+  return `[team] `;
+}
+
+function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {}) {
   const r = safeName(repo, 'owner/name');
   const to = safeName(saveTo, 'me');
+  if (teamBox) {
+    const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
+    return [
+      `How to use: recall more with memory_recall(repo="${r}", scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". Update one with replaces=<id>.`,
+      `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
+    ].join('\n');
+  }
   return [
     `How to use: recall more with memory_recall(repo="${r}", query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). Update one with replaces=<id>.`,
     `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If the last handoff came from another tool, also pass replaces=<its id>.`,
@@ -154,12 +170,27 @@ function howToUse(repo, branch, saveTo) {
  * Inputs: repo, branch, the recall `sources`, where saves go, whether this start follows a compaction.
  * Order inside each part is the server's (newest first). Items that do not fit the cap are left out and counted.
  */
-export function startBlock({ repo, branch, sources, saveTo = 'me', compact = false, now = Date.now(), cap = START_CAP }) {
-  const header = `Constella memory (repo: ${safeName(repo, 'unknown')}, branch: ${safeName(branch, 'unknown')})`;
+export function startBlock({
+  repo,
+  branch,
+  sources,
+  saveTo = 'me',
+  recallScope = '',
+  teamBox = '',
+  teamName = '',
+  firstSeenNotice = '',
+  compact = false,
+  now = Date.now(),
+  cap = START_CAP,
+}) {
+  const teamLabel = teamBox ? `, team: ${safeName(teamName || teamBox, teamBox)}` : '';
+  const header = `Constella memory (repo: ${safeName(repo, 'unknown')}, branch: ${safeName(branch, 'unknown')}${teamLabel})`;
+  const notice = oneLine(firstSeenNotice);
   const extra = compact ? compactLine(repo, branch) : '';
-  const footer = howToUse(repo, branch, saveTo);
-  const fixed = header.length + 1 + (extra ? extra.length + 1 : 0) + footer.length + MORE_RESERVE;
+  const footer = howToUse(repo, branch, saveTo, { recallScope, teamBox });
+  const fixed = header.length + 1 + (notice ? notice.length + 1 : 0) + (extra ? extra.length + 1 : 0) + footer.length + MORE_RESERVE;
   const fill = new Filler(cap - fixed);
+  const showScope = Boolean(teamBox);
 
   const list = cleanSources(sources);
   const handoff = list.find((s) => s.tier === 'handoff');
@@ -173,7 +204,7 @@ export function startBlock({ repo, branch, sources, saveTo = 'me', compact = fal
     .map(({ s }) => s);
 
   if (handoff) {
-    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    const about = [scopeTag(handoff, showScope).trim().replace(/^\[|\]$/g, ''), whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
     const text = clipLines(handoff.text || handoff.title, HANDOFF_CUT);
     fill.add([`Last handoff (${about}): ${text}`]);
   }
@@ -182,17 +213,20 @@ export function startBlock({ repo, branch, sources, saveTo = 'me', compact = fal
     for (const src of items) {
       // Name the tool that saved it, so the reader knows whose decision it is before changing it.
       const who = whoSaved(src);
-      const line = `- ${titleAndText(src, ITEM_CUT)}   [${src.id}]${who ? ` (saved by ${who})` : ''}`;
+      const badge = scopeTag(src, showScope);
+      const line = `- ${badge}${titleAndText(src, ITEM_CUT)}   [${src.id}]${who ? ` (saved by ${who})` : ''}`;
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
   if (!list.length) fill.add(['No saved handoff, rules or decisions for this repo yet.']);
 
   const out = [header];
+  if (notice) out.push(notice);
   if (extra) out.push(extra);
   out.push(...fill.lines);
   if (fill.dropped) {
-    out.push(`(${fill.dropped} more not shown here; memory_recall(repo="${safeName(repo, 'owner/name')}") lists them.)`);
+    const scopeArg = teamBox ? `, scope="${safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`)}"` : '';
+    out.push(`(${fill.dropped} more not shown here; memory_recall(repo="${safeName(repo, 'owner/name')}"${scopeArg}) lists them.)`);
   }
   out.push(footer);
   return out.join('\n').slice(0, cap);

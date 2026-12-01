@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * The plugin's data folder: CLAUDE_PLUGIN_DATA (Claude Code; Codex sets it too), else PLUGIN_DATA (Codex),
@@ -15,6 +16,90 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export function dataDir(env = process.env) {
   return env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || path.join(os.tmpdir(), 'constella-agent-plugin');
+}
+
+/** Persistent per-user Constella state folder (survives reboots; respects plugin/config dir overrides in tests). */
+export function persistentDir(env = process.env) {
+  return env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || env.CONSTELLA_CONFIG_DIR || path.join(os.homedir(), '.constella');
+}
+
+function readJsonFile(file) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeJsonFile(file, data) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when this machine has already shown the first-time initialization notice for `repo`. */
+export function isRepoSeen(env, repo) {
+  const key = String(repo || '').trim().toLowerCase();
+  if (!key) return true;
+  const map = readJsonFile(path.join(persistentDir(env), 'seen-repos.json'));
+  return Boolean(map[key]);
+}
+
+/** Record that `repo` has been initialized on this machine so the notice is not repeated. */
+export function markRepoSeen(env, repo, now = Date.now()) {
+  const key = String(repo || '').trim().toLowerCase();
+  if (!key) return false;
+  const file = path.join(persistentDir(env), 'seen-repos.json');
+  const map = readJsonFile(file);
+  map[key] = now;
+  const entries = Object.entries(map).sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0)).slice(0, 500);
+  return writeJsonFile(file, Object.fromEntries(entries));
+}
+
+/** True when `teamBox` recently returned 403 `not_a_team_member` (cached for 1 hour so outsiders pay 1 call). */
+export function isTeamAccessDenied(env, teamBox, now = Date.now()) {
+  const key = String(teamBox || '').trim().toLowerCase();
+  if (!key) return false;
+  const map = readJsonFile(path.join(persistentDir(env), 'team-access-denied.json'));
+  const until = Number(map[key] || 0);
+  return Number.isFinite(until) && until > now;
+}
+
+/** Remember that this account is not a member of `teamBox` until `now + ttlMs` (default 1 hour). */
+export function rememberTeamAccessDenied(env, teamBox, now = Date.now(), ttlMs = HOUR_MS) {
+  const key = String(teamBox || '').trim().toLowerCase();
+  if (!key) return false;
+  const file = path.join(persistentDir(env), 'team-access-denied.json');
+  const map = readJsonFile(file);
+  map[key] = now + ttlMs;
+  // Prune expired entries while writing.
+  const live = Object.entries(map).filter(([, exp]) => Number(exp) > now).slice(-200);
+  return writeJsonFile(file, Object.fromEntries(live));
+}
+
+/** Clear cached denial for `teamBox` (called when the user joins a team). */
+export function clearTeamAccessDenied(env, teamBox = '') {
+  const file = path.join(persistentDir(env), 'team-access-denied.json');
+  const key = String(teamBox || '').trim().toLowerCase();
+  if (!key) {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+  const map = readJsonFile(file);
+  if (!(key in map)) return true;
+  delete map[key];
+  return writeJsonFile(file, map);
 }
 
 function safeId(sessionId) {

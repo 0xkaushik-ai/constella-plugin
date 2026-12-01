@@ -15,9 +15,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { DEFAULT_API, VERSION } from './api.mjs';
+import { DEFAULT_API, VERSION, callMeTeams } from './api.mjs';
 import { readCredentials, removeCredentials, sameServer, savedFor, writeCredentials } from './credentials.mjs';
 import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
+import { clearTeamAccessDenied } from './state.mjs';
 import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,6 +162,26 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
     return 1;
   }
   say('ok', 'sign-in', `${found.email ? `signed in as ${found.email}` : 'signed in'}, using ${found.how}`);
+
+  // Optional 1-command team join: `constella setup --join <invite-token-or-url>`.
+  const joinArg = typeof flags.join === 'string' ? flags.join.trim() : '';
+  if (joinArg) {
+    const joined = await callMeTeams({
+      base: found.base,
+      key: found.key,
+      client: flags.client || 'agents',
+      method: 'POST',
+      path: '/invites/accept',
+      body: { invite: joinArg },
+    });
+    if (joined.ok && joined.data) {
+      clearTeamAccessDenied(env, joined.data.box_id || '');
+      const label = joined.data.team_name || joined.data.team_id || 'team';
+      say('ok', 'team', `joined ${label}${joined.data.box_id ? ` (${joined.data.box_id})` : ''}`);
+    } else {
+      say('FAIL', 'team', joined.message || joined.error || `could not accept invite (HTTP ${joined.status || 0})`);
+    }
+  }
 
   const mcp = String(env.CONSTELLA_MCP_URL || '').trim() || `${found.base}/mcp`;
   // The tools below run as their own programs: tell them which server, never the key.

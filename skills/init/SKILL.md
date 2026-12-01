@@ -66,6 +66,8 @@ End with a short list: each step and `done`, `skipped` or `waiting on you`. Then
 
 Do these steps in order.
 
+0. **Check team sharing (optional):** Run `node "[plugin folder]/scripts/constella.mjs" team list`. If the user already belongs to a team and this repo has no `.constella.json` yet, ask whether to keep this repo **private** (`to="me"`) or **link it to their team** (running `node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>` to write `.constella.json`, and saving accepted codebase rules/decisions below to `to="team:<id>"`).
+
 1. Read what the repo already says about how it works:
    - `CLAUDE.md` and `AGENTS.md` (in the root and in sub-folders)
    - `README.md`

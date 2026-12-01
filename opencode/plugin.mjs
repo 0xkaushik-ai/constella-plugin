@@ -17,6 +17,7 @@
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
 import { execFileSync } from 'node:child_process';
+import { readRepoConfig } from '../scripts/lib/repo.mjs';
 import { createClient, resolveConfig } from './client.mjs';
 import { formatFallbackBlock, formatStartBlock, formatTurnRecallBlock } from './format.mjs';
 import { TranscriptManager, latestUserPrompt } from './transcript.mjs';
@@ -78,12 +79,28 @@ export function normalizeGitRemote(raw) {
   return body.toLowerCase();
 }
 
+/** Resolve git top-level directory for `cwd`, or '' outside git. */
+function detectGitTop(cwd) {
+  if (!cwd) return '';
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 800,
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
 /** Resolve the `to` box for `memory_add` from a user-friendly `scope` argument. */
 export function resolveSaveTarget(scope, config) {
   const s = String(scope || 'me').trim().toLowerCase();
   if (!s || s === 'me' || s === 'personal') return 'me';
   if (s === 'workspace' || s === 'team') {
-    return config.workspaceId ? `team:${config.workspaceId}` : 'team';
+    if (config.workspaceId) return config.workspaceId.startsWith('team:') ? config.workspaceId : `team:${config.workspaceId}`;
+    return 'team';
   }
   if (s.startsWith('team:')) return s;
   return `team:${s}`;
@@ -91,10 +108,16 @@ export function resolveSaveTarget(scope, config) {
 
 /** Resolve the `scope` parameter for `memory_recall`. */
 export function resolveRecallScope(scope, config) {
-  const s = String(scope || 'all').trim().toLowerCase();
+  const s = String(scope || '').trim().toLowerCase();
+  if (!s) {
+    if (config.defaultRecallScope) return config.defaultRecallScope;
+    return config.workspaceId ? 'all' : 'me';
+  }
   if (s === 'all' || s === 'me' || s === 'personal') return s === 'personal' ? 'me' : s;
+  if (s.startsWith('me+')) return s;
   if (s === 'workspace' || s === 'team') {
-    return config.workspaceId ? `team:${config.workspaceId}` : 'team';
+    if (config.workspaceId) return config.workspaceId.startsWith('team:') ? config.workspaceId : `team:${config.workspaceId}`;
+    return 'team';
   }
   if (s.startsWith('team:')) return s;
   return `team:${s}`;
@@ -142,7 +165,28 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
   const transcripts = new TranscriptManager(client, config);
 
   const cwd = mergedOptions.directory || ctx?.location?.directory || ctx?.directory || '';
-  const detectedRepo = mergedOptions.repo !== undefined ? String(mergedOptions.repo || '').trim() : detectGitRepo(cwd);
+  const gitTop = detectGitTop(cwd);
+  const repoConfig = !config.workspaceId && gitTop ? readRepoConfig(gitTop) : null;
+  const effectiveWorkspace = config.workspaceId || (repoConfig ? repoConfig.team : '');
+  const effectiveConfig = {
+    ...config,
+    workspaceId: effectiveWorkspace,
+    defaultRecallScope: config.workspaceId ? 'all' : (repoConfig ? `me+${repoConfig.team}` : 'me'),
+  };
+  let teamDenied = false;
+  const detectedRepo = mergedOptions.repo !== undefined
+    ? String(mergedOptions.repo || '').trim()
+    : ((repoConfig && repoConfig.repo) || detectGitRepo(cwd));
+
+  function activeRecallScope() {
+    if (teamDenied) return 'me';
+    return effectiveConfig.defaultRecallScope;
+  }
+
+  function activeConfig() {
+    if (!teamDenied) return effectiveConfig;
+    return { ...config, workspaceId: '', defaultRecallScope: 'me' };
+  }
 
   /** @type {Map<string, { text: string, shownIds: Set<string>, lastPrompt: string, pendingFileNotes: string[], seenFolders: Set<string> }>} */
   const sessionState = new Map();
@@ -168,13 +212,13 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     if (st.text) return st;
 
     if (config.recallMode === 'tools' || !config.token) {
-      st.text = formatFallbackBlock({ workspaceId: config.workspaceId });
+      st.text = formatFallbackBlock({ workspaceId: activeConfig().workspaceId });
       return st;
     }
 
     const recallArgs = {
       mode: 'start',
-      scope: config.workspaceId ? 'all' : 'all',
+      scope: activeRecallScope(),
     };
     if (detectedRepo) {
       recallArgs.repo = detectedRepo;
@@ -183,14 +227,18 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       recallArgs.places = config.defaultPlaces;
     }
 
-    const res = await client.callTool('memory_recall', recallArgs, { timeoutMs: config.startTimeoutMs });
+    let res = await client.callTool('memory_recall', recallArgs, { timeoutMs: config.startTimeoutMs });
+    if (!res.ok && !config.workspaceId && repoConfig && res.status === 403 && res.code === 'not_a_team_member') {
+      teamDenied = true;
+      res = await client.callTool('memory_recall', { ...recallArgs, scope: 'me' }, { timeoutMs: config.startTimeoutMs });
+    }
     if (!res.ok || !res.result || typeof res.result !== 'object') {
-      st.text = formatFallbackBlock({ workspaceId: config.workspaceId });
+      st.text = formatFallbackBlock({ workspaceId: activeConfig().workspaceId });
       return st;
     }
 
     const formatted = formatStartBlock(res.result, {
-      workspaceId: config.workspaceId,
+      workspaceId: activeConfig().workspaceId,
       repo: detectedRepo,
       recallMode: config.recallMode,
     });
@@ -235,7 +283,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         async execute(input, toolCtx) {
           const args = {
             query: String(input?.query || '').trim(),
-            scope: resolveRecallScope(input?.scope || 'all', config),
+            scope: resolveRecallScope(input?.scope || '', activeConfig()),
           };
           if (detectedRepo) args.repo = detectedRepo;
           if (Array.isArray(input?.places) && input.places.length) args.places = input.places;
@@ -322,7 +370,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           const sid = sessionIdFrom(toolCtx);
           const args = {
             text: String(input?.text || '').trim(),
-            to: resolveSaveTarget(input?.scope || 'me', config),
+            to: resolveSaveTarget(input?.scope || 'me', activeConfig()),
             agent: config.agent,
             session_id: sid,
           };
@@ -425,7 +473,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           st.lastPrompt = prompt;
           const args = {
             query: prompt.slice(0, 600),
-            scope: 'all',
+            scope: activeRecallScope(),
             limit: 5,
           };
           if (detectedRepo) args.repo = detectedRepo;
@@ -465,7 +513,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
 
       const res = await client.callTool(
         'memory_recall',
-        { repo: detectedRepo, files: [rawPath], scope: 'all', limit: 5 },
+        { repo: detectedRepo, files: [rawPath], scope: activeRecallScope(), limit: 5 },
         { timeoutMs: 1500 }
       );
       if (res.ok && res.result) {

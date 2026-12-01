@@ -19,27 +19,34 @@
 
 import { fileURLToPath } from 'node:url';
 
-import { apiBase, apiKey, callTool, saveTo } from './lib/api.mjs';
+import { apiBase, apiKey, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
 import { handoffId } from './lib/format.mjs';
-import { detectRepo, normalizeRepo } from './lib/repo.mjs';
+import { detectRepo, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
 import { runLogout, runSetup } from './lib/setup.mjs';
 import { runSignIn } from './lib/signin.mjs';
+import { clearTeamAccessDenied } from './lib/state.mjs';
 
 process.emitWarning = () => {};
 
 const USAGE = `Constella memory from the command line.
 
-  constella setup   (sign in once in your browser, then set memory up in Claude Code, Codex and Cursor on
-                    this computer; safe to run again. Options: --wait <seconds, default 100> --no-open
-                    --email <address to fill in on the sign-in page> --only claude,codex,cursor)
+  constella setup   (sign in once in your browser, then set memory up in Claude Code, Codex, Cursor and
+                    OpenCode on this computer; safe to run again. Options: --wait <seconds, default 100>
+                    --no-open --email <address> --only claude,codex,cursor,opencode --join <link|token>)
   constella logout  (forget the key saved on this computer)
-  constella where   (prints this folder's repo, branch and handoff id; needs no key)
+  constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
-  constella recall  [--repo owner/name] [--query "..."] [--files a.ts,b.ts] [--limit 8]
+  constella recall  [--repo owner/name] [--query "..."] [--files a.ts,b.ts] [--scope me|me+team:<id>|all] [--limit 8]
   constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
-                    [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me] [--title "..."]
+                    [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
                     [--repo owner/name] [--branch name] [--replaces <id>] [--to me]
+  constella team    list
+                    create --name "<Team Name>"
+                    invite <email> [--team <id>] [--team-name "<Team Name>"] [--write-config]
+                    join <invite-link|token|team-id>
+                    cancel <team-id> <email>
+                    link --team <team-id> [--repo owner/name] [--save-to me|team:<id>]
 
 Options for all: --client <name> (default "agents"), --help.
 Ids may only use letters, digits and . _ : @ - (at most 128 characters).
@@ -47,12 +54,16 @@ Needs a key: run "constella setup" once, or set CONSTELLA_API_KEY (Constella app
 CONSTELLA_API_URL changes the server (default https://api.constella.app).
 `;
 
-const FLAGS = new Set(['repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'client', 'wait', 'email', 'only', 'no-open']);
-const SWITCHES = new Set(['no-open']); // flags that take no value
+const FLAGS = new Set([
+  'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title',
+  'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
+  'write-config',
+]);
+const SWITCHES = new Set(['no-open', 'write-config']); // flags that take no value
 
-/** Split argv into a command and --flag values. Unknown flags are an error, so typos are not silently dropped. */
+/** Split argv into a command, optional positional args (for `team`), and --flag values. */
 function parseArgs(argv) {
-  const out = { command: '', flags: {}, help: false, error: '' };
+  const out = { command: '', positionals: [], flags: {}, help: false, error: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
@@ -76,6 +87,8 @@ function parseArgs(argv) {
       }
     } else if (!out.command) {
       out.command = arg;
+    } else if (out.command === 'team') {
+      out.positionals.push(arg);
     } else {
       out.error = `unexpected argument "${arg}"`;
       return out;
@@ -92,12 +105,18 @@ function list(value) {
     .filter(Boolean);
 }
 
-/** The repo to use (--repo, normalized, else the git repo of this folder), the branch, and the handoff id. */
+/** The repo to use (--repo, else .constella.json repo, else git repo), branch, handoff id, and team config. */
 async function repoInfo(flags) {
   const found = await detectRepo(process.cwd(), 2000);
-  const repo = flags.repo ? normalizeRepo(flags.repo) : found.top ? found.repo : '';
+  const config = readRepoConfig(found.top);
+  const repo = flags.repo ? normalizeRepo(flags.repo) : (config && config.repo) || (found.top ? found.repo : '');
   const branch = flags.branch || found.branch || '';
-  return { repo, branch, handoff_id: repo ? handoffId(repo, branch) : '' };
+  const out = { repo, branch, handoff_id: repo ? handoffId(repo, branch) : '' };
+  if (config) {
+    out.team = config.team;
+    out.save_to = config.saveTo;
+  }
+  return { ...out, _top: found.top, _config: config };
 }
 
 /**
@@ -106,19 +125,24 @@ async function repoInfo(flags) {
  */
 async function buildCall(parsed, env = process.env) {
   const { command, flags } = parsed;
-  const to = flags.to || saveTo(env);
   if (command === 'recall') {
-    const { repo } = await repoInfo(flags);
+    const info = await repoInfo(flags);
+    const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
     const args = {};
-    if (repo) args.repo = repo;
+    if (info.repo) args.repo = info.repo;
     if (flags.query) args.query = flags.query;
     if (flags.files) args.files = list(flags.files);
     if (flags.limit) args.limit = Math.max(1, Math.min(50, Number(flags.limit) || 8));
+    if (flags.scope) args.scope = flags.scope;
+    else if (info._config) args.scope = resolved.recallScope;
     return { name: 'memory_recall', args };
   }
   if (command === 'add' || command === 'handoff') {
     if (!flags.text || !flags.text.trim()) return { error: '--text is required' };
     const info = await repoInfo(flags);
+    const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
+    const defaultTo = command === 'handoff' ? saveTo(env) : (info._config ? resolved.saveTo : saveTo(env));
+    const to = flags.to || defaultTo;
     const args = { text: flags.text, to };
     if (command === 'handoff') {
       if (!info.repo) return { error: 'no repo found here; pass --repo owner/name' };
@@ -136,6 +160,132 @@ async function buildCall(parsed, env = process.env) {
     return { name: 'memory_add', args };
   }
   return { error: command ? `unknown command "${command}"` : 'no command given' };
+}
+
+/** Handle `constella team <list|create|invite|join|cancel|link>`. */
+async function runTeam(parsed, env = process.env) {
+  const [sub = '', ...rest] = parsed.positionals;
+  const flags = parsed.flags;
+
+  if (sub === 'link') {
+    const teamBox = normalizeTeamBox(flags.team || rest[0] || '');
+    if (!teamBox) {
+      print({ ok: false, error: 'pass --team team:<id> (run "constella team list" to see your teams)' });
+      return 2;
+    }
+    const found = await detectRepo(process.cwd(), 2000);
+    if (!found.top) {
+      print({ ok: false, error: 'this folder is not inside a git repo' });
+      return 2;
+    }
+    const repo = flags.repo ? normalizeRepo(flags.repo) : found.repo;
+    const file = writeRepoConfig(found.top, { team: teamBox, repo, saveTo: flags['save-to'] || '' });
+    print({ ok: true, file, config: readRepoConfig(found.top) });
+    return 0;
+  }
+
+  const key = apiKey(env);
+  if (!key) {
+    print({ ok: false, error: 'No key found. Run "constella setup", or set CONSTELLA_API_KEY (Constella app: Settings > Developer).' });
+    return 2;
+  }
+  const base = apiBase(env);
+  const client = flags.client || 'agents';
+
+  if (sub === 'list') {
+    const res = await callMeTeams({ base, key, client, method: 'GET' });
+    if (res.ok) {
+      print(res.data);
+      return 0;
+    }
+    print({ ok: false, status: res.status, code: res.code, error: res.message || res.error || 'request failed' });
+    return 1;
+  }
+
+  if (sub === 'create') {
+    const name = String(flags.name || flags['team-name'] || rest[0] || '').trim();
+    if (!name) {
+      print({ ok: false, error: '--name "<Team Name>" is required' });
+      return 2;
+    }
+    const res = await callMeTeams({ base, key, client, method: 'POST', body: { name } });
+    if (res.ok) {
+      print(res.data);
+      return 0;
+    }
+    print({ ok: false, status: res.status, code: res.code, error: res.message || res.error || 'request failed' });
+    return 1;
+  }
+
+  if (sub === 'invite') {
+    const email = String(flags.email || rest[0] || '').trim();
+    if (!email) {
+      print({ ok: false, error: 'email is required: constella team invite <email> [--team <id>] [--team-name "<name>"]' });
+      return 2;
+    }
+    const body = { email };
+    if (flags.team) body.team_id = flags.team;
+    if (flags['team-name'] || flags.name) body.team_name = flags['team-name'] || flags.name;
+    const res = await callMeTeams({ base, key, client, method: 'POST', path: '/invites', body });
+    if (!res.ok) {
+      print({ ok: false, status: res.status, code: res.code, detail: res.detail, error: res.message || res.error || 'request failed' });
+      return 1;
+    }
+    const out = { ...res.data };
+    if (flags['write-config'] && out.box_id) {
+      const found = await detectRepo(process.cwd(), 2000);
+      if (found.top) {
+        const repo = flags.repo ? normalizeRepo(flags.repo) : found.repo;
+        out.wrote_config = writeRepoConfig(found.top, { team: out.box_id, repo });
+      }
+    }
+    print(out);
+    return 0;
+  }
+
+  if (sub === 'join') {
+    const target = String(flags.join || flags.team || rest[0] || '').trim();
+    if (!target) {
+      print({ ok: false, error: 'invite link, token, or team id is required: constella team join <link|token|team-id>' });
+      return 2;
+    }
+    const looksLikeTeamId = Boolean(flags.team) || target.startsWith('team:') || /^t_[a-z0-9_-]+$/i.test(target);
+    const body = looksLikeTeamId ? { team_id: target } : { invite: target };
+    const res = await callMeTeams({ base, key, client, method: 'POST', path: '/invites/accept', body });
+    if (res.ok) {
+      clearTeamAccessDenied(env, res.data?.box_id || '');
+      print(res.data);
+      return 0;
+    }
+    print({ ok: false, status: res.status, code: res.code, detail: res.detail, error: res.message || res.error || 'request failed' });
+    return 1;
+  }
+
+  if (sub === 'cancel') {
+    const teamId = String(flags.team || rest[0] || '').trim();
+    const email = String(flags.email || rest[1] || '').trim();
+    if (!teamId || !email) {
+      print({ ok: false, error: 'usage: constella team cancel <team-id> <email>' });
+      return 2;
+    }
+    const res = await callMeTeams({
+      base,
+      key,
+      client,
+      method: 'POST',
+      path: `/${encodeURIComponent(teamId)}/invites/cancel`,
+      body: { email },
+    });
+    if (res.ok) {
+      print(res.data);
+      return 0;
+    }
+    print({ ok: false, status: res.status, code: res.code, error: res.message || res.error || 'request failed' });
+    return 1;
+  }
+
+  print({ ok: false, error: sub ? `unknown team subcommand "${sub}"` : 'usage: constella team <list|create|invite|join|cancel|link>' });
+  return 2;
 }
 
 /**
@@ -190,12 +340,14 @@ async function main() {
     return 2;
   }
   if (parsed.command === 'where') {
-    print(await repoInfo(parsed.flags));
+    const { _top, _config, ...publicInfo } = await repoInfo(parsed.flags);
+    print(publicInfo);
     return 0;
   }
   if (parsed.command === 'doctor') return doctor(parsed.flags);
   if (parsed.command === 'setup') return runSetup({ flags: parsed.flags, cliPath: fileURLToPath(import.meta.url) });
   if (parsed.command === 'logout') return runLogout();
+  if (parsed.command === 'team') return runTeam(parsed);
   if (parsed.command === '_signin') {
     // The browser sign-in's helper process (started by setup; not for people to run).
     await runSignIn(process.env, { emailHint: parsed.flags.email || '' });

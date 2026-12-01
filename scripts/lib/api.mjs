@@ -39,9 +39,34 @@ export function apiBase(env = process.env) {
   return DEFAULT_API;
 }
 
-/** Where saves go ("me" today; a team box later): plugin option `save_to`, else CONSTELLA_SAVE_TO, else "me". */
+/** Where saves go ("me" today; a team box when configured): plugin option `save_to`, else CONSTELLA_SAVE_TO, else "me". */
 export function saveTo(env = process.env) {
   return String(env.CLAUDE_PLUGIN_OPTION_SAVE_TO || env.CONSTELLA_SAVE_TO || 'me').trim() || 'me';
+}
+
+/**
+ * Resolve effective repo name, recall scope, and default save target from env overrides + `.constella.json`.
+ * Priority: explicit env `save_to` (`team:...`) > `.constella.json` (unless `deniedTeam`) > personal default (`me`).
+ * Personal repos NEVER read or write a team box (`recallScope: "me"`, `saveTo: "me"`).
+ */
+export function resolveRepoScope({ env = process.env, repoConfig = null, detectedRepo = '', deniedTeam = false } = {}) {
+  const repo = (repoConfig && repoConfig.repo) || detectedRepo || '';
+  const envSave = String(env.CLAUDE_PLUGIN_OPTION_SAVE_TO || env.CONSTELLA_SAVE_TO || '').trim();
+  if (envSave && envSave.toLowerCase() !== 'me' && envSave.toLowerCase() !== 'personal' && !deniedTeam) {
+    const team = envSave.startsWith('team:') ? envSave : `team:${envSave}`;
+    return { repo, team, recallScope: `me+${team}`, saveTo: team, shared: true };
+  }
+  if (repoConfig && repoConfig.team && !deniedTeam) {
+    const team = repoConfig.team;
+    return {
+      repo,
+      team,
+      recallScope: `me+${team}`,
+      saveTo: repoConfig.saveTo || team,
+      shared: true,
+    };
+  }
+  return { repo, team: '', recallScope: 'me', saveTo: 'me', shared: false };
 }
 
 /** A safe X-Constella-Client value: lowercase letters, digits and dashes, at most 40 characters. */
@@ -91,6 +116,53 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
       status: response.status,
       code: typeof detail.code === 'string' ? detail.code : undefined,
       message: typeof detail.message === 'string' ? detail.message : undefined,
+      error: response.ok ? 'bad_json' : undefined,
+    };
+  } catch (err) {
+    const timedOut = controller.signal.aborted || (err && err.name === 'AbortError');
+    return { ok: false, status: 0, error: timedOut ? 'timeout' : String((err && err.message) || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Call one Constella self-service team route (`/platform/v1/me/teams...`). Never throws.
+ * Returns { ok, status, data, code, message, detail, error }.
+ */
+export async function callMeTeams({ base, key, client = 'agents', method = 'GET', path = '', body = null, timeoutMs = 15000 }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)));
+  try {
+    const suffix = path ? (path.startsWith('/') ? path : `/${path}`) : '';
+    const headers = {
+      authorization: `Bearer ${key}`,
+      accept: 'application/json',
+      'x-constella-client': clientName(client),
+      'user-agent': `constella-agent-plugin/${VERSION}`,
+    };
+    const init = { method, headers, signal: controller.signal };
+    if (body !== null && method !== 'GET') {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch(`${base}/platform/v1/me/teams${suffix}`, init);
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      return { ok: false, status: response.status, error: 'bad_json' };
+    }
+    const isObject = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+    if (response.ok && isObject) return { ok: true, status: response.status, data: parsed };
+    const detail = isObject && parsed.detail && typeof parsed.detail === 'object' ? parsed.detail : {};
+    return {
+      ok: false,
+      status: response.status,
+      code: typeof detail.code === 'string' ? detail.code : undefined,
+      message: typeof detail.message === 'string' ? detail.message : (typeof parsed?.detail === 'string' ? parsed.detail : undefined),
+      detail: Object.keys(detail).length ? detail : undefined,
       error: response.ok ? 'bad_json' : undefined,
     };
   } catch (err) {

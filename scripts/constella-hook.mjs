@@ -9,12 +9,20 @@
 // What leaves the machine: the repo name and the repo-relative paths of files being edited. Never file
 // contents, the branch, or the transcript. The branch is only used locally, inside the text shown to the AI.
 
-import { apiBase, apiKey, callTool, saveTo } from './lib/api.mjs';
+import { apiBase, apiKey, callTool, resolveRepoScope } from './lib/api.mjs';
 import { debugLog } from './lib/debug.mjs';
 import { compactInstructions, fallbackBlock, fileBlock, startBlock } from './lib/format.mjs';
 import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
-import { detectRepo, folderOf, relativeToRepo } from './lib/repo.mjs';
-import { loadState, pruneSessions, saveState } from './lib/state.mjs';
+import { detectRepo, folderOf, readRepoConfig, relativeToRepo } from './lib/repo.mjs';
+import {
+  isRepoSeen,
+  isTeamAccessDenied,
+  loadState,
+  markRepoSeen,
+  pruneSessions,
+  rememberTeamAccessDenied,
+  saveState,
+} from './lib/state.mjs';
 
 // Node 18 prints an "experimental fetch" warning to stderr; a hook must stay silent there.
 process.emitWarning = () => {};
@@ -41,9 +49,11 @@ function finish(text) {
   }
 }
 
-/** A hook answer that adds `text` to the AI's context. Claude Code and Codex read the same shape. */
-function contextJson(event, text) {
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+/** A hook answer that adds `text` to the AI's context (and optional `systemMessage` for the user's screen). */
+function contextJson(event, text, { systemMessage = '' } = {}) {
+  const payload = { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
+  if (systemMessage) payload.systemMessage = systemMessage;
+  return JSON.stringify(payload);
 }
 
 /** True when the block shows this id: items end with "[id]", the handoff says "id <id>)". */
@@ -62,29 +72,70 @@ async function runStart({ env, input, host, started, budget }) {
   const cwd = input.cwd || process.cwd();
   fallbackOutput = contextJson('SessionStart', fallbackBlock({ repo: '', branch: '', compact }));
   const info = await detectRepo(cwd, 700);
-  const fallback = contextJson('SessionStart', fallbackBlock({ repo: info.repo, branch: info.branch, compact }));
+  const repoConfig = readRepoConfig(info.top);
+  const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
+  let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
+  const fallback = contextJson('SessionStart', fallbackBlock({ repo: resolved.repo, branch: info.branch, compact }));
   fallbackOutput = fallback;
   pruneSessions(env);
 
   const key = apiKey(env);
   if (!key) {
-    debugLog(env, { mode: 'start', host, outcome: 'no_key', repo: info.repo, ms: Date.now() - started });
+    debugLog(env, { mode: 'start', host, outcome: 'no_key', repo: resolved.repo, ms: Date.now() - started });
     return finish(fallback);
   }
-  const res = await callTool({
-    base: apiBase(env),
+  const base = apiBase(env);
+  let didFallback = deniedCached;
+  let res = await callTool({
+    base,
     key,
     client: host,
     name: 'memory_recall',
-    args: { repo: info.repo, limit: 12, scope: 'all' },
+    args: { repo: resolved.repo, limit: 12, scope: resolved.recallScope },
     timeoutMs: remaining(started, budget),
   });
+  // Outside contributor cloned a team repo: fall back cleanly to personal memory and cache the denial for 1 hour.
+  if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
+    rememberTeamAccessDenied(env, resolved.team);
+    didFallback = true;
+    resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: true });
+    res = await callTool({
+      base,
+      key,
+      client: host,
+      name: 'memory_recall',
+      args: { repo: resolved.repo, limit: 12, scope: 'me' },
+      timeoutMs: remaining(started, budget),
+    });
+  }
   const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
   if (!sources) {
-    debugLog(env, { mode: 'start', host, outcome: 'fallback', status: res.status, code: res.code, error: res.error, repo: info.repo, ms: Date.now() - started });
+    debugLog(env, { mode: 'start', host, outcome: 'fallback', status: res.status, code: res.code, error: res.error, repo: resolved.repo, ms: Date.now() - started });
     return finish(fallback);
   }
-  const text = startBlock({ repo: info.repo, branch: info.branch, sources, saveTo: saveTo(env), compact });
+
+  // First-time repo initialization notice (never mark seen on a team-access fallback).
+  let firstSeenNotice = '';
+  if (!didFallback && resolved.repo && !isRepoSeen(env, resolved.repo)) {
+    markRepoSeen(env, resolved.repo);
+    if (sources.length === 0) {
+      firstSeenNotice = resolved.shared
+        ? `Constella memory active for ${resolved.repo} (shared team memory + private personal memory).`
+        : `Constella memory initialized for ${resolved.repo} (private). Run /constella:init to seed from docs, or ask to invite a teammate to share this repo.`;
+    }
+  }
+
+  const text = startBlock({
+    repo: resolved.repo,
+    branch: info.branch,
+    sources,
+    saveTo: resolved.saveTo,
+    recallScope: resolved.recallScope,
+    teamBox: resolved.team,
+    teamName: repoConfig && resolved.shared ? repoConfig.teamName : '',
+    firstSeenNotice,
+    compact,
+  });
 
   // Remember what this context now holds, so the file hook does not repeat it. A compaction or /clear
   // starts a fresh context, so the folders asked before are asked again.
@@ -97,8 +148,9 @@ async function runStart({ env, input, host, started, budget }) {
     if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
   }
   saveState(state);
-  debugLog(env, { mode: 'start', host, outcome: 'ok', status: res.status, items: sources.length, chars: text.length, repo: info.repo, ms: Date.now() - started });
-  return finish(contextJson('SessionStart', text));
+  debugLog(env, { mode: 'start', host, outcome: 'ok', status: res.status, items: sources.length, chars: text.length, repo: resolved.repo, scope: resolved.recallScope, ms: Date.now() - started });
+  const systemMessage = host === 'claude-code' && firstSeenNotice ? firstSeenNotice : '';
+  return finish(contextJson('SessionStart', text, { systemMessage }));
 }
 
 /** PreToolUse on an edit: once per folder per session, show the `file`-tier items not shown yet. */
@@ -110,6 +162,9 @@ async function runFile({ env, input, host, started, budget }) {
   const cwd = input.cwd || process.cwd();
   const info = await detectRepo(cwd, 500);
   if (!info.top) return finish('');
+  const repoConfig = readRepoConfig(info.top);
+  const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
+  const resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
   const rels = [...new Set(files.map((f) => relativeToRepo(info.top, f, cwd)).filter(Boolean))];
   if (!rels.length) {
     debugLog(env, { mode: 'file', host, outcome: 'outside_repo', ms: Date.now() - started });
@@ -123,14 +178,26 @@ async function runFile({ env, input, host, started, budget }) {
   fresh.forEach((rel) => state.asked.add(folderOf(rel)));
   saveState(state);
 
-  const res = await callTool({
-    base: apiBase(env),
+  const base = apiBase(env);
+  let res = await callTool({
+    base,
     key,
     client: host,
     name: 'memory_recall',
-    args: { repo: info.repo, files: fresh, limit: 6 },
+    args: { repo: resolved.repo, files: fresh, limit: 6, scope: resolved.recallScope },
     timeoutMs: remaining(started, budget),
   });
+  if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
+    rememberTeamAccessDenied(env, resolved.team);
+    res = await callTool({
+      base,
+      key,
+      client: host,
+      name: 'memory_recall',
+      args: { repo: resolved.repo, files: fresh, limit: 6, scope: 'me' },
+      timeoutMs: remaining(started, budget),
+    });
+  }
   const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
   if (!sources) {
     debugLog(env, { mode: 'file', host, outcome: 'nothing', status: res.status, code: res.code, error: res.error, files: fresh, ms: Date.now() - started });
@@ -141,7 +208,7 @@ async function runFile({ env, input, host, started, budget }) {
     debugLog(env, { mode: 'file', host, outcome: 'no_new_items', status: res.status, files: fresh, ms: Date.now() - started });
     return finish('');
   }
-  const text = fileBlock({ files: fresh, repo: info.repo, sources: items });
+  const text = fileBlock({ files: fresh, repo: resolved.repo, sources: items });
   items.forEach((s) => wasShown(text, s.id) && state.shown.add(String(s.id)));
   saveState(state);
   debugLog(env, { mode: 'file', host, outcome: 'ok', status: res.status, items: items.length, files: fresh, ms: Date.now() - started });

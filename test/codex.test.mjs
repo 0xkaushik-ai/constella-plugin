@@ -55,7 +55,7 @@ describe('Codex', () => {
       assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
       assert.ok(out.hookSpecificOutput.additionalContext.includes('[r1]'));
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
-      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', limit: 12, scope: 'all' });
+      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', limit: 12, scope: 'me' });
     } finally {
       await api.close();
     }
@@ -78,7 +78,7 @@ describe('Codex', () => {
       assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
       assert.ok(contextOf(res.stdout).includes('[f1]'));
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
-      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6 });
+      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me' });
     } finally {
       await api.close();
     }
