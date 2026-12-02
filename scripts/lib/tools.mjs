@@ -77,6 +77,17 @@ export function setUpClaudeCode({ env = process.env, mcp, source = MARKETPLACE_S
   run('claude', ['plugin', 'update', PLUGIN], { env }); // a no-op when it is already the newest
   run('claude', ['plugin', 'enable', PLUGIN], { env }); // a no-op when it is already on
 
+  // Turn on auto-update, so a push to the plugin repo reaches this person without running setup again.
+  const auto = turnOnClaudeAutoUpdate(env, source);
+  const done = (result) => {
+    if (auto === 'off') return { ...result, text: `${result.text} (auto-update is off: you turned it off)` };
+    if (auto === 'unreadable') {
+      const todo = 'Claude Code: type /plugin, open Marketplaces, pick "constella" and turn auto-update on (setup could not change ~/.claude/settings.json)';
+      return { ...result, todo: result.todo ? `${result.todo}. Also: ${todo}` : todo };
+    }
+    return result;
+  };
+
   // A `constella` server the person added themselves wins over the plugin's copy (Claude Code keeps one per
   // address). With a key and no catalog header that server gives the older tool names, and the skills can't save.
   const own = run('claude', ['mcp', 'get', 'constella'], { env, timeoutMs: 60000 });
@@ -84,15 +95,76 @@ export function setUpClaudeCode({ env = process.env, mcp, source = MARKETPLACE_S
   if (own.code === 0 && ownUrl && sameServer(ownUrl, mcp)) {
     const scope = /Scope:\s*Local/i.test(own.out) ? 'local' : /Scope:\s*Project/i.test(own.out) ? 'project' : 'user';
     if (/Authorization:/i.test(own.out) && !/X-Constella-Tools:\s*catalog/i.test(own.out)) {
-      return {
+      return done({
         state: 'ok',
         text: 'plugin installed, but your own "constella" server is used and it gives the older tool names',
         todo: `Claude Code: remove your older Constella server so the plugin's own one is used: claude mcp remove constella -s ${scope}`,
-      };
+      });
     }
-    return { state: 'ok', text: 'plugin installed (skills and hooks); the memory tools come from the "constella" server you already added' };
+    return done({ state: 'ok', text: 'plugin installed (skills and hooks); the memory tools come from the "constella" server you already added' });
   }
-  return { state: 'ok', text: 'plugin installed; its memory tools, skills and hooks use your saved key' };
+  return done({ state: 'ok', text: 'plugin installed; its memory tools, skills and hooks use your saved key' });
+}
+
+/** Claude Code's own folder: CLAUDE_CONFIG_DIR, else ~/.claude. */
+export function claudeConfigDir(env = process.env) {
+  return env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+/**
+ * Return Claude Code user `settings` with auto-update on for our marketplace, or null when nothing should change.
+ *
+ * Claude Code updates plugins by itself only from Anthropic's own marketplaces. For any other marketplace it waits
+ * until `extraKnownMarketplaces.<name>.autoUpdate` is true (the same switch as /plugin > Marketplaces), and a
+ * plugin cannot turn that on from its own files. `claude plugin marketplace add` already writes our entry there
+ * (with its `source`); we only add `autoUpdate`. An `autoUpdate: false` the person set is their choice and is kept.
+ * With a local test copy (CONSTELLA_PLUGIN_SOURCE) and no entry yet, nothing is written.
+ */
+export function withClaudeAutoUpdate(settings, source = MARKETPLACE_SOURCE) {
+  const all = settings.extraKnownMarketplaces;
+  if (all !== undefined && (!all || typeof all !== 'object' || Array.isArray(all))) return null;
+  const ours = all ? all.constella : undefined;
+  if (ours && typeof ours === 'object' && !Array.isArray(ours)) {
+    if (ours.autoUpdate !== undefined) return null;
+    return { ...settings, extraKnownMarketplaces: { ...all, constella: { ...ours, autoUpdate: true } } };
+  }
+  if (source !== MARKETPLACE_SOURCE) return null;
+  return {
+    ...settings,
+    extraKnownMarketplaces: { ...(all || {}), constella: { source: { source: 'github', repo: MARKETPLACE_SOURCE }, autoUpdate: true } },
+  };
+}
+
+/**
+ * Set auto-update on in Claude Code's user settings file. Every other setting is kept as it was, and a file that
+ * is not plain JSON is never touched. Returns 'on' (now on, or already on), 'off' (the person turned it off),
+ * 'skip' (local test copy) or 'unreadable'. Never throws.
+ */
+function turnOnClaudeAutoUpdate(env, source) {
+  const file = path.join(claudeConfigDir(env), 'settings.json');
+  let settings = {};
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    if (raw.trim()) settings = JSON.parse(raw);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') return 'unreadable';
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return 'unreadable';
+  const next = withClaudeAutoUpdate(settings, source);
+  if (!next) {
+    const ours = settings.extraKnownMarketplaces?.constella;
+    if (ours?.autoUpdate === false) return 'off';
+    return ours?.autoUpdate === true ? 'on' : 'skip';
+  }
+  try {
+    // Write through a symbolic link (dotfile setups) instead of replacing it with a plain file.
+    const real = fs.existsSync(file) ? fs.realpathSync(file) : file;
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    writeFileAtomic(real, `${JSON.stringify(next, null, 2)}\n`, modeOf(real, 0o644));
+    return 'on';
+  } catch {
+    return 'unreadable';
+  }
 }
 
 // ------------------------------------------------------------------------------------------------------ Codex

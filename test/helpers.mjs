@@ -101,6 +101,8 @@ export function cleanEnv(extra = {}) {
   // Never the developer's own saved key, and never a real browser tab.
   env.CONSTELLA_HOME = path.join(os.tmpdir(), 'constella-test-no-such-home');
   env.CONSTELLA_NO_BROWSER = '1';
+  // Never the developer's own Claude Code settings: setup writes auto-update into them.
+  env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'constella-test-no-such-claude');
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = os.devNull;
   for (const [k, v] of Object.entries(extra)) if (v !== undefined) env[k] = v;

@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import { CLI, FAKE_KEY, ROOT, cleanEnv, fakeApi, makeRepo, removeDir, run, runHook, tempDir } from './helpers.mjs';
 import { apiBase, apiKey } from '../scripts/lib/api.mjs';
 import { readCredentials, sameServer, savedFor, writeCredentials } from '../scripts/lib/credentials.mjs';
-import { withCodexServer } from '../scripts/lib/tools.mjs';
+import { withClaudeAutoUpdate, withCodexServer } from '../scripts/lib/tools.mjs';
 
 const HEADERS = path.join(ROOT, 'scripts', 'mcp-headers.mjs');
 
@@ -64,6 +64,7 @@ function sandbox({ tools = [], codexListFails = false } = {}) {
   const cursor = path.join(dir, 'cursor');
   const codexHome = path.join(dir, 'codex');
   const bin = path.join(dir, 'bin');
+  const claude = path.join(dir, 'claude');
   const log = path.join(dir, 'calls.log');
   fs.mkdirSync(bin, { recursive: true });
   for (const tool of tools) {
@@ -79,8 +80,8 @@ exit 0
     fs.writeFileSync(path.join(bin, tool), script, { mode: 0o755 });
   }
   const env = (extra = {}) =>
-    cleanEnv({ PATH: `${bin}:/usr/bin:/bin:${path.dirname(process.execPath)}`, CONSTELLA_HOME: home, CONSTELLA_CURSOR_HOME: cursor, CODEX_HOME: codexHome, ...extra });
-  return { dir, home, cursor, codexHome, log, env, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []) };
+    cleanEnv({ PATH: `${bin}:/usr/bin:/bin:${path.dirname(process.execPath)}`, CONSTELLA_HOME: home, CONSTELLA_CURSOR_HOME: cursor, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claude, ...extra });
+  return { dir, home, cursor, codexHome, claude, log, env, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []) };
 }
 
 function stopHelper(home) {
@@ -286,6 +287,8 @@ describe('constella setup', () => {
       const calls = box.calls();
       assert.ok(calls.includes('claude plugin marketplace add Beemo-AI/constella-plugin'));
       assert.ok(calls.includes('claude plugin install constella@constella'));
+      const claudeSettings = JSON.parse(fs.readFileSync(path.join(box.claude, 'settings.json'), 'utf8'));
+      assert.deepEqual(claudeSettings.extraKnownMarketplaces.constella, { source: { source: 'github', repo: 'Beemo-AI/constella-plugin' }, autoUpdate: true });
       assert.ok(calls.includes('codex plugin marketplace add Beemo-AI/constella-plugin'));
       assert.ok(calls.includes('codex plugin add constella@constella'));
       assert.ok(!calls.some((line) => line.includes(FAKE_KEY)), 'the key is never put on a command line');
@@ -365,5 +368,86 @@ describe("Codex's config.toml", () => {
     assert.ok(out.includes('[mcp_servers.constella-canvas]\nurl = "http://127.0.0.1:1/mcp"'));
     assert.ok(out.includes('[[hooks.x]]\nk = 1'));
     assert.ok(!out.includes('url = "old"'));
+  });
+});
+
+describe('Claude Code auto-update', () => {
+  const OURS = { source: { source: 'github', repo: 'Beemo-AI/constella-plugin' } };
+
+  test('adds autoUpdate to the entry Claude Code wrote, and keeps every other setting', () => {
+    const before = { model: 'opus', extraKnownMarketplaces: { other: { source: { source: 'github', repo: 'a/b' } }, constella: OURS } };
+    const after = withClaudeAutoUpdate(before);
+    assert.deepEqual(after, { model: 'opus', extraKnownMarketplaces: { other: before.extraKnownMarketplaces.other, constella: { ...OURS, autoUpdate: true } } });
+    assert.equal(before.extraKnownMarketplaces.constella.autoUpdate, undefined, 'the input is not changed');
+  });
+
+  test('writes the GitHub entry when there is none', () => {
+    assert.deepEqual(withClaudeAutoUpdate({}), { extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: true } } });
+  });
+
+  test('changes nothing when it is already on, when the person turned it off, or for a local test copy', () => {
+    assert.equal(withClaudeAutoUpdate({ extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: true } } }), null);
+    assert.equal(withClaudeAutoUpdate({ extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: false } } }), null);
+    assert.equal(withClaudeAutoUpdate({}, '/some/local/copy'), null);
+    assert.equal(withClaudeAutoUpdate({ extraKnownMarketplaces: [] }), null);
+  });
+
+  test('setup turns it on in the settings file, keeps other settings, and runs again without change', async () => {
+    const box = sandbox({ tools: ['claude'] });
+    const constella = await fakeConstella();
+    fs.mkdirSync(box.claude, { recursive: true });
+    const file = path.join(box.claude, 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ theme: 'dark', extraKnownMarketplaces: { constella: OURS } }, null, 2), { mode: 0o600 });
+    try {
+      const env = box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY });
+      const res = await run(CLI, ['setup', '--only', 'claude'], { env });
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /^ok\s+claude\s+plugin installed; its memory tools, skills and hooks use your saved key$/m);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { theme: 'dark', extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: true } } });
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the file keeps its permissions');
+      assert.ok(!fs.readFileSync(file, 'utf8').includes(FAKE_KEY));
+      const again = await run(CLI, ['setup', '--only', 'claude'], { env });
+      assert.equal(again.code, 0, again.stdout + again.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).extraKnownMarketplaces.constella, { ...OURS, autoUpdate: true });
+    } finally {
+      await constella.close();
+      removeDir(box.dir);
+    }
+  });
+
+  test('setup keeps it off when the person turned it off', async () => {
+    const box = sandbox({ tools: ['claude'] });
+    const constella = await fakeConstella();
+    fs.mkdirSync(box.claude, { recursive: true });
+    const file = path.join(box.claude, 'settings.json');
+    const theirs = JSON.stringify({ extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: false } } });
+    fs.writeFileSync(file, theirs);
+    try {
+      const res = await run(CLI, ['setup', '--only', 'claude'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /auto-update is off: you turned it off/);
+      assert.equal(fs.readFileSync(file, 'utf8'), theirs);
+    } finally {
+      await constella.close();
+      removeDir(box.dir);
+    }
+  });
+
+  test('setup never touches a settings file that is not plain JSON, and says what to do instead', async () => {
+    const box = sandbox({ tools: ['claude'] });
+    const constella = await fakeConstella();
+    fs.mkdirSync(box.claude, { recursive: true });
+    const file = path.join(box.claude, 'settings.json');
+    const broken = '{ "theme": "dark", // a comment\n }';
+    fs.writeFileSync(file, broken);
+    try {
+      const res = await run(CLI, ['setup', '--only', 'claude'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /Only you can do this:\n\s+1\. Claude Code: type \/plugin, open Marketplaces/);
+      assert.equal(fs.readFileSync(file, 'utf8'), broken);
+    } finally {
+      await constella.close();
+      removeDir(box.dir);
+    }
   });
 });
