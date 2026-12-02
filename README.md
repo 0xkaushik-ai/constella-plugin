@@ -56,6 +56,7 @@ It is safe to run again: it repairs and updates. Good to know:
 - `--only claude,codex` sets up just those tools. `--no-open` prints the sign-in link instead of opening it.
 - `npx -y github:Beemo-AI/constella-plugin logout` forgets the saved key. `doctor` checks the setup.
 - Codex keeps the key inside `~/.codex/config.toml` and Cursor inside `~/.cursor/mcp.json` (both are files only you can read). Claude Code's settings never hold it.
+- **Claude Code updates the plugin by itself.** Setup turns on auto-update for the `constella` marketplace (`"autoUpdate": true` in `~/.claude/settings.json`). A few minutes into a session Claude Code fetches the newest version; it loads in your next session, or now with `/reload-plugins`. To turn it off, set that value to `false`; setup keeps your choice.
 
 ## Install by hand
 
