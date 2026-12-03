@@ -45,7 +45,12 @@ describe('team repo config (.constella.json) & hooks', () => {
       ]),
     );
     try {
-      const env = cleanEnv({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY, CLAUDE_PLUGIN_DATA: data });
+      const env = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: data,
+        CONSTELLA_HOME: data,
+      });
       const res = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(res.code, 0);
       assert.equal(res.stderr, '');
@@ -76,7 +81,12 @@ describe('team repo config (.constella.json) & hooks', () => {
 
     const api = await fakeApi(() => recallAnswer([]));
     try {
-      const env = cleanEnv({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY, CLAUDE_PLUGIN_DATA: data });
+      const env = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: data,
+        CONSTELLA_HOME: data,
+      });
       const r1 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(r1.code, 0);
       assert.deepEqual(api.requests[0].body.arguments, { repo: 'bob/side-project', limit: 12, scope: 'me' });
@@ -110,7 +120,12 @@ describe('team repo config (.constella.json) & hooks', () => {
       return recallAnswer([]);
     });
     try {
-      const env = cleanEnv({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY, CLAUDE_PLUGIN_DATA: data });
+      const env = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: data,
+        CONSTELLA_HOME: data,
+      });
       const r1 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(r1.code, 0);
       assert.equal(r1.stderr, '');
@@ -120,12 +135,103 @@ describe('team repo config (.constella.json) & hooks', () => {
       assert.equal(isRepoSeen(env, 'acme/web'), false, 'never mark repo seen on fallback');
       assert.equal(isTeamAccessDenied(env, 'team:t_acme'), true);
       assert.ok(!contextOf(r1.stdout).includes('to="team:t_acme"'));
+      assert.ok(contextOf(r1.stdout).includes('team memory (team:t_acme) was skipped'));
 
       // Second session skips team call completely (1 HTTP request, straight to scope="me")
       const r2 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's2', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(r2.code, 0);
       assert.equal(api.requests.length, 3);
       assert.equal(api.requests[2].body.arguments.scope, 'me');
+      assert.ok(contextOf(r2.stdout).includes('team memory (team:t_acme) was skipped'));
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('BUG 4: hook in CLAUDE_PLUGIN_DATA caches denial in shared CONSTELLA_HOME so shell team join clears it immediately', async () => {
+    const teamHex = 'f87f9b2174e349939b6782e556dad948';
+    const boxId = `team:${teamHex}`;
+    const repo = makeRepo({ remote: 'https://github.com/acme/web.git', branch: 'main', name: 'web' });
+    cleanup.push(repo.parent);
+    writeRepoConfig(repo.dir, { team: boxId, repo: 'acme/web' });
+
+    const pluginData = tempDir('constella-plugin-data-');
+    const sharedHome = tempDir('constella-shared-home-');
+    cleanup.push(pluginData, sharedHome);
+
+    let joined = false;
+    const api = await fakeApi((req) => {
+      if (req.method === 'POST' && req.url === '/platform/v1/me/teams/invites/accept') {
+        joined = true;
+        return { status: 200, body: { team_id: teamHex, box_id: boxId, team_name: 'Acme Eng', role: 'member', joined: true } };
+      }
+      if (req.body?.arguments?.scope === `me+${boxId}` && !joined) {
+        return { status: 403, body: { detail: { code: 'not_a_team_member', message: `Not a member of team ${boxId}` } } };
+      }
+      return recallAnswer([{ id: 'r1', tier: 'rule', box: 'Acme Eng', text: 'Shared rule' }]);
+    });
+
+    try {
+      // 1. Hook runs inside Claude Code (CLAUDE_PLUGIN_DATA set) before joining -> 403 caches denial in sharedHome.
+      const hookEnv = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: pluginData,
+        CONSTELLA_HOME: sharedHome,
+      });
+      const r1 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, hookEnv);
+      assert.equal(r1.code, 0);
+      assert.equal(isTeamAccessDenied(hookEnv, boxId), true);
+
+      // 2. Teammate runs `constella team join <32-hex-id>` in a normal shell (NO CLAUDE_PLUGIN_DATA!).
+      //    BUG 5: 32-hex UUID is sent as { team_id }, NOT { invite }.
+      //    BUG 4: clears sharedHome denial cache so the very next hook session uses team memory immediately!
+      const shellEnv = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CONSTELLA_HOME: sharedHome,
+      });
+      const joinRes = await run(CLI, ['team', 'join', teamHex], { env: shellEnv, cwd: repo.dir });
+      assert.equal(joinRes.code, 0, joinRes.stdout + joinRes.stderr);
+      const acceptReq = api.requests.find((r) => r.url === '/platform/v1/me/teams/invites/accept');
+      assert.deepEqual(acceptReq.body, { team_id: teamHex });
+      assert.equal(isTeamAccessDenied(hookEnv, boxId), false);
+
+      // 3. Next hook session immediately queries team scope and loads team rules!
+      const r2 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's2', cwd: repo.dir, source: 'startup' }, hookEnv);
+      assert.equal(r2.code, 0);
+      assert.equal(api.requests.at(-1).body.arguments.scope, `me+${boxId}`);
+      assert.ok(contextOf(r2.stdout).includes('[team] Shared rule'));
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('BUG 6: 503 team_lookup_unavailable does not cache denial and fallback keeps team scope + to', async () => {
+    const repo = makeRepo({ remote: 'https://github.com/acme/web.git', branch: 'main', name: 'web' });
+    cleanup.push(repo.parent);
+    writeRepoConfig(repo.dir, { team: 'team:f87f9b2174e349939b6782e556dad948', repo: 'acme/web' });
+
+    const data = tempDir('constella-503-');
+    cleanup.push(data);
+    const api = await fakeApi(() => ({
+      status: 503,
+      body: { detail: { code: 'team_lookup_unavailable', message: 'Could not verify team membership right now' } },
+    }));
+
+    try {
+      const env = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: data,
+        CONSTELLA_HOME: data,
+      });
+      const res = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
+      assert.equal(res.code, 0);
+      assert.equal(isTeamAccessDenied(env, 'team:f87f9b2174e349939b6782e556dad948'), false);
+      const text = contextOf(res.stdout);
+      assert.ok(text.includes('scope="me+team:f87f9b2174e349939b6782e556dad948"'));
+      assert.ok(text.includes('to="team:f87f9b2174e349939b6782e556dad948"'));
     } finally {
       await api.close();
     }
@@ -168,7 +274,12 @@ describe('constella team CLI & setup --join', () => {
     });
 
     try {
-      const env = cleanEnv({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY, CLAUDE_PLUGIN_DATA: data });
+      const env = cleanEnv({
+        CONSTELLA_API_URL: api.url,
+        CONSTELLA_API_KEY: FAKE_KEY,
+        CLAUDE_PLUGIN_DATA: data,
+        CONSTELLA_HOME: data,
+      });
 
       const listed = await run(CLI, ['team', 'list'], { env, cwd: repo.dir });
       assert.equal(listed.code, 0);

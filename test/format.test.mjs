@@ -134,6 +134,22 @@ describe('fallbackBlock and fileBlock', () => {
     assert.ok(plain.includes('https://www.constella.app/dev/docs'));
   });
 
+  test('fallback includes team scope and save target in a shared repo (BUG 6)', () => {
+    const shared = fallbackBlock({
+      repo: 'acme/web',
+      branch: 'main',
+      recallScope: 'me+team:abc123',
+      teamBox: 'team:abc123',
+      saveTo: 'team:abc123',
+      teamName: 'Acme Eng',
+    });
+    assert.equal(shared.split('\n').length, 4);
+    assert.ok(shared.includes('team: Acme Eng'));
+    assert.ok(shared.includes('memory_recall(repo="acme/web", scope="me+team:abc123", files=['));
+    assert.ok(shared.includes('to="team:abc123"'));
+    assert.ok(shared.includes('to="me"'));
+  });
+
   test('file block stays under its cap', () => {
     const sources = Array.from({ length: 20 }, (_, i) => ({ id: `f${i}`, tier: 'file', text: 'z'.repeat(400) }));
     const text = fileBlock({ files: ['src/a.ts'], repo: 'a/b', sources, now: NOW });

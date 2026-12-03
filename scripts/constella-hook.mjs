@@ -75,7 +75,20 @@ async function runStart({ env, input, host, started, budget }) {
   const repoConfig = readRepoConfig(info.top);
   const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
   let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
-  const fallback = contextJson('SessionStart', fallbackBlock({ repo: resolved.repo, branch: info.branch, compact }));
+  const buildFallback = (scopeInfo) =>
+    contextJson(
+      'SessionStart',
+      fallbackBlock({
+        repo: scopeInfo.repo,
+        branch: info.branch,
+        compact,
+        recallScope: scopeInfo.recallScope,
+        teamBox: scopeInfo.team,
+        saveTo: scopeInfo.saveTo,
+        teamName: repoConfig && scopeInfo.shared ? repoConfig.teamName : '',
+      }),
+    );
+  let fallback = buildFallback(resolved);
   fallbackOutput = fallback;
   pruneSessions(env);
 
@@ -99,6 +112,8 @@ async function runStart({ env, input, host, started, budget }) {
     rememberTeamAccessDenied(env, resolved.team);
     didFallback = true;
     resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: true });
+    fallback = buildFallback(resolved);
+    fallbackOutput = fallback;
     res = await callTool({
       base,
       key,
@@ -125,6 +140,11 @@ async function runStart({ env, input, host, started, budget }) {
     }
   }
 
+  const teamSkippedNotice =
+    didFallback && repoConfig && repoConfig.team
+      ? `Note: team memory (${repoConfig.team}) was skipped because your account is not a member yet — using personal memory only. If invited, run "constella team join ${repoConfig.team}" and start a new session.`
+      : '';
+
   const text = startBlock({
     repo: resolved.repo,
     branch: info.branch,
@@ -134,6 +154,7 @@ async function runStart({ env, input, host, started, budget }) {
     teamBox: resolved.team,
     teamName: repoConfig && resolved.shared ? repoConfig.teamName : '',
     firstSeenNotice,
+    teamSkippedNotice,
     compact,
   });
 

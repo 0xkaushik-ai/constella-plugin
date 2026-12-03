@@ -184,6 +184,7 @@ export function startBlock({
   teamBox = '',
   teamName = '',
   firstSeenNotice = '',
+  teamSkippedNotice = '',
   compact = false,
   now = Date.now(),
   cap = START_CAP,
@@ -191,9 +192,17 @@ export function startBlock({
   const teamLabel = teamBox ? `, team: ${safeName(teamName || teamBox, teamBox)}` : '';
   const header = `Constella memory (repo: ${safeName(repo, 'unknown')}, branch: ${safeName(branch, 'unknown')}${teamLabel})`;
   const notice = oneLine(firstSeenNotice);
+  const skippedNotice = oneLine(teamSkippedNotice);
   const extra = compact ? compactLine(repo, branch) : '';
   const footer = howToUse(repo, branch, saveTo, { recallScope, teamBox });
-  const fixed = header.length + 1 + (notice ? notice.length + 1 : 0) + (extra ? extra.length + 1 : 0) + footer.length + MORE_RESERVE;
+  const fixed =
+    header.length +
+    1 +
+    (notice ? notice.length + 1 : 0) +
+    (skippedNotice ? skippedNotice.length + 1 : 0) +
+    (extra ? extra.length + 1 : 0) +
+    footer.length +
+    MORE_RESERVE;
   const fill = new Filler(cap - fixed);
   const showScope = Boolean(teamBox);
 
@@ -227,6 +236,7 @@ export function startBlock({
 
   const out = [header];
   if (notice) out.push(notice);
+  if (skippedNotice) out.push(skippedNotice);
   if (extra) out.push(extra);
   out.push(...fill.lines);
   if (fill.dropped) {
@@ -238,14 +248,34 @@ export function startBlock({
 }
 
 /** The short text used when memory could not be loaded (no key, no network, an error, too slow). */
-export function fallbackBlock({ repo, branch, compact = false }) {
+export function fallbackBlock({
+  repo,
+  branch,
+  compact = false,
+  recallScope = '',
+  teamBox = '',
+  saveTo = 'me',
+  teamName = '',
+}) {
   const r = safeName(repo, 'owner/name');
+  const teamLabel = teamBox ? `, team: ${safeName(teamName || teamBox, teamBox)}` : '';
   const lines = [
-    `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}), but its saved rules, decisions and last handoff were not loaded automatically.`,
-    `Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch]) to load them.`,
-    `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files").`,
-    BUILD_DOCS_LINE,
+    `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}${teamLabel}), but its saved rules, decisions and last handoff were not loaded automatically.`,
   ];
+  if (teamBox) {
+    const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
+    const to = safeName(saveTo || teamBox, teamBox);
+    lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch]) to load them.`);
+    lines.push(
+      `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").`,
+    );
+  } else {
+    lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch]) to load them.`);
+    lines.push(
+      `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files").`,
+    );
+  }
+  lines.push(BUILD_DOCS_LINE);
   if (compact) lines.push(compactLine(repo, branch));
   return lines.join('\n');
 }

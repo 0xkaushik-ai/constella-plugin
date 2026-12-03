@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { apiBase, apiKey, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
 import { handoffId } from './lib/format.mjs';
-import { detectRepo, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
+import { detectRepo, joinAcceptBody, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
 import { runLogout, runSetup } from './lib/setup.mjs';
 import { runSignIn } from './lib/signin.mjs';
 import { clearTeamAccessDenied } from './lib/state.mjs';
@@ -195,6 +195,9 @@ async function runTeam(parsed, env = process.env) {
   if (sub === 'list') {
     const res = await callMeTeams({ base, key, client, method: 'GET' });
     if (res.ok) {
+      for (const team of Array.isArray(res.data?.teams) ? res.data.teams : []) {
+        if (team && team.box_id) clearTeamAccessDenied(env, team.box_id);
+      }
       print(res.data);
       return 0;
     }
@@ -249,8 +252,7 @@ async function runTeam(parsed, env = process.env) {
       print({ ok: false, error: 'invite link, token, or team id is required: constella team join <link|token|team-id>' });
       return 2;
     }
-    const looksLikeTeamId = Boolean(flags.team) || target.startsWith('team:') || /^t_[a-z0-9_-]+$/i.test(target);
-    const body = looksLikeTeamId ? { team_id: target } : { invite: target };
+    const body = joinAcceptBody(target, { forceTeamId: Boolean(flags.team) });
     const res = await callMeTeams({ base, key, client, method: 'POST', path: '/invites/accept', body });
     if (res.ok) {
       clearTeamAccessDenied(env, res.data?.box_id || '');

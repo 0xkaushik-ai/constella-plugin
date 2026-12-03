@@ -135,6 +135,8 @@ export function folderOf(relPath) {
 }
 
 const TEAM_ID_RE = /^(?:team:)?([A-Za-z0-9._-]{2,80})$/;
+const LEGACY_TEAM_ID_RE = /^t_[a-z0-9_-]+$/i;
+const UUID_HEX_32_RE = /^[0-9a-f]{32}$/i;
 
 /** Normalize a team id or `team:<id>` box string to canonical `team:<id>`, or '' when invalid. */
 export function normalizeTeamBox(value) {
@@ -143,6 +145,21 @@ export function normalizeTeamBox(value) {
   const match = raw.match(TEAM_ID_RE);
   if (!match) return '';
   return `team:${match[1]}`;
+}
+
+/**
+ * Build the request body for `POST /platform/v1/me/teams/invites/accept`.
+ * Real team IDs are 32-char lowercase hex UUIDs (or `team:<id>` / legacy `t_...`), whereas invite
+ * links carry a URL/query and invite tokens are base64url strings.
+ */
+export function joinAcceptBody(target, { forceTeamId = false } = {}) {
+  const value = String(target ?? '').trim();
+  const looksLikeTeamId =
+    Boolean(forceTeamId) ||
+    value.startsWith('team:') ||
+    LEGACY_TEAM_ID_RE.test(value) ||
+    UUID_HEX_32_RE.test(value);
+  return looksLikeTeamId ? { team_id: value } : { invite: value };
 }
 
 /**

@@ -23,6 +23,14 @@ export function persistentDir(env = process.env) {
   return env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA || env.CONSTELLA_CONFIG_DIR || path.join(os.homedir(), '.constella');
 }
 
+/**
+ * Shared per-user Constella folder visible to BOTH hooks (where CLAUDE_PLUGIN_DATA is set) and shell CLI
+ * commands like `constella team join` (where it is not). Matches `homeDir` in credentials.mjs.
+ */
+export function sharedStateDir(env = process.env) {
+  return env.CONSTELLA_HOME || env.CONSTELLA_CONFIG_DIR || path.join(os.homedir(), '.constella');
+}
+
 function readJsonFile(file) {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -67,7 +75,7 @@ export function markRepoSeen(env, repo, now = Date.now()) {
 export function isTeamAccessDenied(env, teamBox, now = Date.now()) {
   const key = String(teamBox || '').trim().toLowerCase();
   if (!key) return false;
-  const map = readJsonFile(path.join(persistentDir(env), 'team-access-denied.json'));
+  const map = readJsonFile(path.join(sharedStateDir(env), 'team-access-denied.json'));
   const until = Number(map[key] || 0);
   return Number.isFinite(until) && until > now;
 }
@@ -76,7 +84,7 @@ export function isTeamAccessDenied(env, teamBox, now = Date.now()) {
 export function rememberTeamAccessDenied(env, teamBox, now = Date.now(), ttlMs = HOUR_MS) {
   const key = String(teamBox || '').trim().toLowerCase();
   if (!key) return false;
-  const file = path.join(persistentDir(env), 'team-access-denied.json');
+  const file = path.join(sharedStateDir(env), 'team-access-denied.json');
   const map = readJsonFile(file);
   map[key] = now + ttlMs;
   // Prune expired entries while writing.
@@ -84,10 +92,7 @@ export function rememberTeamAccessDenied(env, teamBox, now = Date.now(), ttlMs =
   return writeJsonFile(file, Object.fromEntries(live));
 }
 
-/** Clear cached denial for `teamBox` (called when the user joins a team). */
-export function clearTeamAccessDenied(env, teamBox = '') {
-  const file = path.join(persistentDir(env), 'team-access-denied.json');
-  const key = String(teamBox || '').trim().toLowerCase();
+function clearTeamDeniedFile(file, key) {
   if (!key) {
     try {
       fs.unlinkSync(file);
@@ -100,6 +105,17 @@ export function clearTeamAccessDenied(env, teamBox = '') {
   if (!(key in map)) return true;
   delete map[key];
   return writeJsonFile(file, map);
+}
+
+/** Clear cached denial for `teamBox` (called when the user joins or lists active teams). */
+export function clearTeamAccessDenied(env, teamBox = '') {
+  const key = String(teamBox || '').trim().toLowerCase();
+  const sharedFile = path.join(sharedStateDir(env), 'team-access-denied.json');
+  const ok = clearTeamDeniedFile(sharedFile, key);
+  // Also clear any legacy copy previously written inside CLAUDE_PLUGIN_DATA / PLUGIN_DATA.
+  const legacyFile = path.join(persistentDir(env), 'team-access-denied.json');
+  if (legacyFile !== sharedFile) clearTeamDeniedFile(legacyFile, key);
+  return ok;
 }
 
 function safeId(sessionId) {
