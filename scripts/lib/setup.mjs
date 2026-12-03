@@ -8,10 +8,6 @@
 //   3. Set each tool up (tools.mjs).
 //   4. Print one line per step, then the steps only the person can do.
 //
-// Two looks, same work. With a keyboard and a screen (and Node 20.12+) it is the guided flow in guided.mjs:
-// questions, spinners, a tips box. Everywhere else (an AI agent's shell, CI, --plain, an older Node) it is the
-// plain lines below, which other programs read, so their words and exit codes stay as they are.
-//
 // Exit codes: 0 all done, 1 something failed, 3 still waiting for the person to sign in (run it again).
 // The key is never printed.
 
@@ -19,10 +15,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { COMMAND, DEFAULT_API, VERSION, callMeTeams, callTool } from './api.mjs';
+import { DEFAULT_API, VERSION, callMeTeams } from './api.mjs';
 import { readCredentials, removeCredentials, sameServer, savedFor, writeCredentials } from './credentials.mjs';
-import { checkFile, importAvailable, importFile, firstTopic, placeOf, plainImportLines } from './import.mjs';
-import { detectRepo, joinAcceptBody } from './repo.mjs';
+import { joinAcceptBody } from './repo.mjs';
 import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
 import { clearTeamAccessDenied } from './state.mjs';
 import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
@@ -57,19 +52,14 @@ export function claudeCodeEmail(env = process.env) {
   return '';
 }
 
-/** CONSTELLA_API_URL with no trailing slash, or '' when the person did not set one. */
-function wantedBase(env) {
-  return String(env.CONSTELLA_API_URL || '').trim().replace(/\/+$/, '');
-}
-
 /**
- * A key that is already here: CONSTELLA_API_KEY (saved for later), else the key saved before. Returns
- *   { key, base, email, how }   a key the server accepts
- *   { error }                   a key is here but cannot be used; plain words say why
- *   null                        no key here: the person has to sign in
+ * Step 1 and 2. Returns one of:
+ *   { key, base, email, how }   a key that the server accepts ("how" says where it came from)
+ *   { waiting: true, url }      the person has not finished signing in yet
+ *   { error }                   what went wrong, in plain words
  */
-export async function findSavedKey({ env = process.env } = {}) {
-  const wanted = wantedBase(env);
+async function findKey({ env, cliPath, flags, waitMs }) {
+  const wanted = String(env.CONSTELLA_API_URL || '').trim().replace(/\/+$/, '');
 
   const fromEnv = String(env.CONSTELLA_API_KEY || '').trim();
   if (fromEnv) {
@@ -91,15 +81,7 @@ export async function findSavedKey({ env = process.env } = {}) {
     if (state === 'unreachable') return { error: `${saved.api_url} could not be reached. A sandbox with no network also causes this.` };
     removeCredentials(env); // the saved key no longer works: sign in again
   }
-  return null;
-}
 
-/**
- * Start the browser sign-in, or pick up one that is already waiting. It does not open the browser.
- * Returns { url, reused } once the sign-in link is known ("reused" = picked up from an earlier run),
- * { done: true } when the helper already finished, or { error }.
- */
-export async function startSignIn({ env = process.env, cliPath, flags = {} } = {}) {
   // A sign-in that just failed (the person did go through the browser): say why, once, before starting over.
   const last = readSignIn(env);
   if (last && last.status === 'error' && Date.now() - Number(last.started_at || 0) < 15 * 60 * 1000) {
@@ -107,31 +89,31 @@ export async function startSignIn({ env = process.env, cliPath, flags = {} } = {
     return { error: last.message || 'The sign-in failed. Run setup again.' };
   }
 
+  // Browser sign-in. Pick up one that is already waiting, else start a new one.
   let waitingOn = liveSignIn(env);
-  if (waitingOn) return { url: waitingOn.url, reused: true };
-  const hint = flags.email !== undefined ? flags.email : claudeCodeEmail(env);
-  startSignInHelper(cliPath, env, { emailHint: hint });
-  for (let i = 0; i < 100 && !waitingOn; i += 1) {
-    await sleep(150);
-    const state = readSignIn(env);
-    if (state && state.status === 'error') return { error: state.message || 'The sign-in could not start.' };
-    if (state && state.status === 'done') return { done: true };
-    waitingOn = liveSignIn(env);
+  const reused = Boolean(waitingOn);
+  if (!waitingOn) {
+    const hint = flags.email !== undefined ? flags.email : claudeCodeEmail(env);
+    startSignInHelper(cliPath, env, { emailHint: hint });
+    for (let i = 0; i < 100 && !waitingOn; i += 1) {
+      await sleep(150);
+      const state = readSignIn(env);
+      if (state && state.status === 'error') return { error: state.message || 'The sign-in could not start.' };
+      if (state && state.status === 'done') break;
+      waitingOn = liveSignIn(env);
+    }
+    if (!waitingOn && !(readSignIn(env) || {}).status) return { error: 'The sign-in could not start. Run setup again, or set CONSTELLA_API_KEY and run it.' };
   }
-  if (!waitingOn) return { error: 'The sign-in could not start. Run setup again, or set CONSTELLA_API_KEY and run it.' };
-  return { url: waitingOn.url, reused: false };
-}
 
-/**
- * Wait until the person has signed in, for at most `waitMs`. Returns
- *   { key, base, email, how }   signed in
- *   { waiting: true, url }      time is up and they have not finished (the helper keeps waiting)
- *   { error }
- */
-export async function waitForSignIn({ env = process.env, waitMs = 100000, url = '' } = {}) {
+  // Open the browser once, as soon as the sign-in link is known (never again for a sign-in picked up later).
+  let opened = reused || Boolean(flags['no-open']);
   const deadline = Date.now() + waitMs;
   for (;;) {
     const state = readSignIn(env) || {};
+    if (!opened && state.status === 'waiting' && state.url) {
+      openBrowser(state.url, env);
+      opened = true;
+    }
     if (state.status === 'done') {
       clearSignIn(env);
       const now = readCredentials(env);
@@ -142,168 +124,26 @@ export async function waitForSignIn({ env = process.env, waitMs = 100000, url = 
       clearSignIn(env);
       return { error: state.message || 'The sign-in failed. Run setup again.' };
     }
-    if (Date.now() >= deadline) return { waiting: true, url: url || state.url || '' };
+    if (Date.now() >= deadline) return { waiting: true, url: (waitingOn && waitingOn.url) || state.url || '' };
     await sleep(400);
   }
 }
 
-/** Plain mode's steps 1 and 2 in one go: a key that is here, else the browser sign-in (opened at once). */
-async function findKey({ env, cliPath, flags, waitMs }) {
-  const here = await findSavedKey({ env });
-  if (here) return here;
-  const started = await startSignIn({ env, cliPath, flags });
-  if (started.error) return started;
-  // Open the browser once, as soon as the sign-in link is known (never again for a sign-in picked up later).
-  if (started.url && !started.reused && !flags['no-open']) openBrowser(started.url, env);
-  return waitForSignIn({ env, waitMs, url: started.url || '' });
-}
-
-/** How long to wait for the sign-in, in ms: --wait <seconds> (0 to 600), else `fallbackSeconds`. */
-export function waitMsFrom(flags, fallbackSeconds) {
-  return Math.max(0, Math.min(600, Number(flags.wait === undefined ? fallbackSeconds : flags.wait) || 0)) * 1000;
-}
-
-export const TOOLS = [
-  ['claude', 'Claude Code'],
-  ['codex', 'Codex'],
-  ['cursor', 'Cursor'],
-  ['opencode', 'OpenCode'],
-];
-
-/** --only "claude,codex" as a Set of tool names, or null when the flag was not given. */
-export function onlyFrom(flags) {
-  if (!flags.only) return null;
-  return new Set(String(flags.only).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
-}
-
-/**
- * The setup step of each tool, as [name, run] pairs in the fixed order. `run()` resolves to
- * { state, text, short?, todo? } and never rejects.
- */
-export function toolSteps({ env, found }) {
-  const mcp = String(env.CONSTELLA_MCP_URL || '').trim() || `${found.base}/mcp`;
-  // The tools below run as their own programs: tell them which server, never the key.
-  const toolEnv = { ...env };
-  if (!sameServer(found.base, DEFAULT_API)) toolEnv.CONSTELLA_API_URL = found.base;
-  const source = env.CONSTELLA_PLUGIN_SOURCE || MARKETPLACE_SOURCE;
-  const safe = (step) => async () => {
-    try {
-      return await step();
-    } catch (err) {
-      return { state: 'FAIL', text: String((err && err.message) || err) };
-    }
-  };
-  return [
-    ['claude', safe(() => setUpClaudeCode({ env: toolEnv, mcp, source }))],
-    ['codex', safe(() => setUpCodex({ env: toolEnv, mcp, key: found.key, source }))],
-    ['cursor', safe(() => setUpCursor({ env: toolEnv, mcp, key: found.key }))],
-    ['opencode', safe(() => setUpOpenCode({ env: toolEnv }))],
-  ];
-}
-
-/** `setup --join <invite>`: accept a team invite. Returns { ok, text }. */
-export async function joinTeam({ env, found, flags }) {
-  const joined = await callMeTeams({
-    base: found.base,
-    key: found.key,
-    client: flags.client || 'agents',
-    method: 'POST',
-    path: '/invites/accept',
-    body: joinAcceptBody(String(flags.join).trim()),
-  });
-  if (joined.ok && joined.data) {
-    clearTeamAccessDenied(env, joined.data.box_id || '');
-    const label = joined.data.team_name || joined.data.team_id || 'team';
-    return { ok: true, label, text: `joined ${label}${joined.data.box_id ? ` (${joined.data.box_id})` : ''}` };
-  }
-  return { ok: false, text: joined.message || joined.error || `could not accept invite (HTTP ${joined.status || 0})` };
-}
-
-/**
- * What is already in this person's Constella (screen 5a). Two small calls, both tools the server has:
- * the start-of-session recall (coding memories and the last handoff) and the newest Library note.
- * Returns { memories, handoff, newest, library } and never throws; a failed call counts as "nothing".
- */
-export async function whatIsThere({ found, repo = '', client = 'agents' }) {
-  const recallArgs = { mode: 'start', limit: 10 };
-  if (repo) recallArgs.repo = repo;
-  const [recall, notes] = await Promise.all([
-    callTool({ base: found.base, key: found.key, client, name: 'memory_recall', args: recallArgs, timeoutMs: 8000 }),
-    callTool({ base: found.base, key: found.key, client, name: 'notes_recent', args: { limit: 1 }, timeoutMs: 8000 }),
-  ]);
-  const sources = recall.ok && recall.result && Array.isArray(recall.result.sources) ? recall.result.sources.filter((s) => s && typeof s === 'object') : [];
-  const handoff = sources.find((s) => s.tier === 'handoff') || null;
-  const newest = sources.find((s) => s.tier !== 'handoff') || null;
-  const list = notes.ok ? notes.result : null;
-  const rows = Array.isArray(list) ? list : list && typeof list === 'object' ? list.notes || list.sources || list.results || list.items || [] : [];
-  return { memories: sources.length, handoff, newest, library: Array.isArray(rows) && rows.length > 0 };
-}
-
-/** A saved title as the end of "What did we decide about …?": one line, no end mark, at most 60 characters. */
-export function topicOf(title) {
-  let t = String(title || '').replace(/\s+/g, ' ').trim().replace(/[.?!:;]+$/, '');
-  if (t.length > 60) t = `${t.slice(0, 59).trimEnd()}…`;
-  // "Table changes are…" reads better lowercased mid-sentence; "API keys…" and "Deploy" names stay.
-  if (/^[A-Z][a-z]/.test(t)) t = t[0].toLowerCase() + t.slice(1);
-  return t;
-}
-
-/**
- * Tip 1, by what happened: [first line, second line?].
- *   imported   a file was read and memories were saved (topic = its first title, repo = where it is pinned)
- *   existing   memory was already there
- *   else       nothing to ask about yet: point at the next step
- */
-export function firstTip({ imported = null, existing = false, picked = [] } = {}) {
-  if (imported && imported.topic) {
-    return [imported.repo ? `Open your agent in ${imported.repo} and ask:` : 'Open your agent and ask:', `"What did we decide about ${topicOf(imported.topic)}?"`];
-  }
-  if (existing) return ['Open your agent and ask:', '"What was I working on last?"'];
-  if (picked.includes('claude')) return ['In Claude Code, inside a repo, run /constella:init. It reads the repo\'s docs and saves the decisions.'];
-  return [`Bring in a file later: ${COMMAND} import <file>`];
-}
-
-/**
- * `--file <path>` in plain mode, and `constella import <file>` without a screen: check, send, follow, and
- * return { lines, ok, outcome, name }.
- */
-export async function importPlain({ found, flags, file, cwd, env }) {
-  const checked = checkFile(file, cwd, env);
-  if (!checked.ok) return { ok: false, lines: [`${'FAIL'.padEnd(5)} ${'import'.padEnd(8)} ${checked.error}`] };
-  const place = await placeOf(checked.file);
-  const outcome = await importFile({ base: found.base, key: found.key, client: flags.client || 'agents', checked, place });
-  const lines = plainImportLines(outcome, checked.name);
-  return { ok: !lines[0].startsWith('FAIL'), lines, outcome, name: checked.name };
-}
-
-/** True when the guided flow can run here: a keyboard and a screen, Node 20.12+, not CI, not --plain. */
-export function canGuide({ env = process.env, flags = {}, input = process.stdin, output = process.stdout } = {}) {
-  if (flags.plain || env.CI || env.TERM === 'dumb') return false;
-  if (!input || !output || !input.isTTY || !output.isTTY) return false;
-  const [major, minor] = process.versions.node.split('.').map(Number);
-  return major > 20 || (major === 20 && minor >= 12);
-}
-
 /**
  * Run setup and print the report. Returns the exit code.
- * flags: --wait <seconds>, --no-open, --email <address>, --only claude,codex,cursor, --join <invite>,
- *        --file <path>, --plain
+ * flags: --wait <seconds> (default 100), --no-open, --email <address>, --only claude,codex,cursor
  */
-export async function runSetup({ env = process.env, flags = {}, cliPath, out = (text) => process.stdout.write(text), input = process.stdin, output = process.stdout, cwd = process.cwd() } = {}) {
+export async function runSetup({ env = process.env, flags = {}, cliPath, out = (text) => process.stdout.write(text) } = {}) {
+  const lines = [];
+  const todos = [];
+  const say = (state, name, text) => lines.push(`${state.padEnd(5)} ${name.padEnd(8)} ${text}`);
+  const waitMs = Math.max(0, Math.min(600, Number(flags.wait === undefined ? 100 : flags.wait) || 0)) * 1000;
+
   const major = Number(process.versions.node.split('.')[0]);
   if (major < 18) {
     out(`FAIL  node     v${process.versions.node} is too old; Node 18 or newer is needed\n`);
     return 1;
   }
-  if (canGuide({ env, flags, input, output })) {
-    const { runGuidedSetup } = await import('./guided.mjs');
-    return runGuidedSetup({ env, flags, cliPath, input, output, cwd });
-  }
-
-  const lines = [];
-  const todos = [];
-  const say = (state, name, text) => lines.push(`${state.padEnd(5)} ${name.padEnd(8)} ${text}`);
-  const waitMs = waitMsFrom(flags, 100);
 
   const found = await findKey({ env, cliPath, flags, waitMs });
   if (found.waiting) {
@@ -325,32 +165,52 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
   say('ok', 'sign-in', `${found.email ? `signed in as ${found.email}` : 'signed in'}, using ${found.how}`);
 
   // Optional 1-command team join: `constella setup --join <invite-token-or-url>`.
-  if (typeof flags.join === 'string' && flags.join.trim()) {
-    const joined = await joinTeam({ env, found, flags });
-    say(joined.ok ? 'ok' : 'FAIL', 'team', joined.text);
+  const joinArg = typeof flags.join === 'string' ? flags.join.trim() : '';
+  if (joinArg) {
+    const joined = await callMeTeams({
+      base: found.base,
+      key: found.key,
+      client: flags.client || 'agents',
+      method: 'POST',
+      path: '/invites/accept',
+      body: joinAcceptBody(joinArg),
+    });
+    if (joined.ok && joined.data) {
+      clearTeamAccessDenied(env, joined.data.box_id || '');
+      const label = joined.data.team_name || joined.data.team_id || 'team';
+      say('ok', 'team', `joined ${label}${joined.data.box_id ? ` (${joined.data.box_id})` : ''}`);
+    } else {
+      say('FAIL', 'team', joined.message || joined.error || `could not accept invite (HTTP ${joined.status || 0})`);
+    }
   }
 
-  const only = onlyFrom(flags);
-  const picked = [];
-  for (const [name, step] of toolSteps({ env, found })) {
+  const mcp = String(env.CONSTELLA_MCP_URL || '').trim() || `${found.base}/mcp`;
+  // The tools below run as their own programs: tell them which server, never the key.
+  const toolEnv = { ...env };
+  if (!sameServer(found.base, DEFAULT_API)) toolEnv.CONSTELLA_API_URL = found.base;
+  const only = flags.only ? new Set(String(flags.only).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) : null;
+  const source = env.CONSTELLA_PLUGIN_SOURCE || MARKETPLACE_SOURCE;
+  const steps = [
+    ['claude', () => setUpClaudeCode({ env: toolEnv, mcp, source })],
+    ['codex', () => setUpCodex({ env: toolEnv, mcp, key: found.key, source })],
+    ['cursor', () => setUpCursor({ env: toolEnv, mcp, key: found.key })],
+    ['opencode', () => setUpOpenCode({ env: toolEnv })],
+  ];
+  let installed = 0;
+  for (const [name, step] of steps) {
     if (only && !only.has(name)) continue;
-    const result = await step();
+    let result;
+    try {
+      result = step();
+    } catch (err) {
+      result = { state: 'FAIL', text: String((err && err.message) || err) };
+    }
     say(result.state, name, result.text);
-    if (result.state === 'ok') picked.push(name);
+    if (result.state === 'ok') installed += 1;
     if (result.todo) todos.push(result.todo);
   }
-  const installed = picked.length;
   if (!installed && !lines.some((l) => l.startsWith('FAIL'))) {
     say('FAIL', 'tools', 'no AI tool was found here (looked for Claude Code, Codex, Cursor and OpenCode). Your key is saved, so memory works once you install one and run this again.');
-  }
-
-  // `--file <path>`: bring one file in (the plain twin of the guided "Which file?" step).
-  let imported = null;
-  if (typeof flags.file === 'string' && flags.file.trim()) {
-    const done = await importPlain({ found, flags, file: flags.file, cwd, env });
-    lines.push(...done.lines);
-    const job = done.outcome && done.outcome.state === 'done' ? done.outcome.job : null;
-    if (job && firstTopic(job)) imported = { topic: firstTopic(job), repo: job.pinned_to || '' };
   }
 
   const report = [...lines, ''];
@@ -360,18 +220,8 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
     report.push('');
   }
   if (installed) {
-    let existing = false;
-    if (!imported) {
-      const repo = await detectRepo(cwd, 2000).then((r) => (r.top ? r.repo : ''), () => '');
-      existing = (await whatIsThere({ found, repo, client: flags.client || 'agents' })).memories > 0;
-    }
-    const [first, second] = firstTip({ imported, existing, picked });
-    if (second) {
-      report.push(`Then start a new session in each tool. ${first}`);
-      report.push(`  ${second}`);
-    } else {
-      report.push(`Then start a new session in each tool. ${first}`);
-    }
+    report.push('Then start a new session in each tool, inside a git repo, and ask:');
+    report.push('  "What does your Constella memory block say?"');
     report.push('');
     report.push('View memories & connect GitHub, Notion, Slack, Gmail, Drive or Calendar:');
     report.push(`  Desktop app: ${DESKTOP_APP_URL}`);
@@ -384,38 +234,6 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
   }
   out(report.join('\n'));
   return lines.some((l) => l.startsWith('FAIL')) ? 1 : 0;
-}
-
-/**
- * `constella import <file>`: bring one file in, outside setup. Needs a key already here.
- * Returns the exit code: 0 done, 1 it failed, 2 no key or no file given.
- */
-export async function runImport({ env = process.env, flags = {}, file = '', out = (text) => process.stdout.write(text), input = process.stdin, output = process.stdout, cwd = process.cwd() } = {}) {
-  if (!String(file || '').trim()) {
-    out(`FAIL  import   give one file: ${COMMAND} import <file>\n`);
-    return 2;
-  }
-  const found = await findSavedKey({ env });
-  if (!found) {
-    out(`FAIL  import   no key found here; run "${COMMAND} setup" first\n`);
-    return 2;
-  }
-  if (found.error) {
-    out(`FAIL  import   ${found.error}\n`);
-    return 1;
-  }
-  if (canGuide({ env, flags, input, output })) {
-    const { runGuidedImport } = await import('./guided.mjs');
-    return runGuidedImport({ env, flags, found, file, input, output, cwd });
-  }
-  const available = await importAvailable({ base: found.base, key: found.key, client: flags.client || 'agents' });
-  if (available === false) {
-    out('FAIL  import   This Constella server cannot read files yet.\n');
-    return 1;
-  }
-  const done = await importPlain({ found, flags, file, cwd, env });
-  out(`${done.lines.join('\n')}\n`);
-  return done.ok ? 0 : 1;
 }
 
 /** `constella logout`: forget the key saved on this computer. The tools' own settings are left as they are. */
