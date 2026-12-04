@@ -630,7 +630,10 @@ describe('guided setup, screen by screen', () => {
       assert.equal(await s.done, 1);
       const screen = s.term.screen();
       assert.match(screen, /^■ {2}You reached today's reading limit\. Try again tomorrow\.$/m);
-      assert.ok(screen.includes('Constella is ready'));
+      // The rest finishes, and the last screen says what failed (setup exits 1, so it must not say only "ready").
+      assert.match(screen, /^┌ {2}Almost ready: 1 step failed$/m);
+      assert.match(screen, /^◆ {2}Agents {8}Cursor$/m);
+      assert.match(screen, /^▲ {2}Failed {8}Files: not all were read \(see above\)$/m);
     } finally {
       await s.close();
     }
@@ -647,6 +650,29 @@ describe('guided setup, screen by screen', () => {
       assert.ok(boxLines.length > 4 && boxLines.every((line) => line.length <= 60));
     } finally {
       await s.close();
+    }
+  });
+
+  test('a step that failed is named on the last screen too, and setup exits 1', async () => {
+    const api = await fakeServer({});
+    const box = sandbox({ tools: ['codex'], cursor: true });
+    const term = fakeTerminal();
+    try {
+      // CODEX_HOME under a file: no folder can be made there, so the fake Codex fails like the real one.
+      const blocker = path.join(box.dir, 'a-file');
+      fs.writeFileSync(blocker, '');
+      const env = box.env({ CONSTELLA_API_URL: api.url, CODEX_HOME: path.join(blocker, 'codex') });
+      writeCredentials({ api_key: FAKE_KEY, api_url: api.url, email: 'mia@example.com' }, env);
+      assert.equal(await runSetup({ env, flags: { only: 'codex,cursor' }, cliPath: CLI, input: term.input, output: term.output, cwd: box.dir }), 1);
+      const screen = term.screen();
+      assert.ok(!screen.includes('Constella is ready'));
+      assert.match(screen, /^┌ {2}Almost ready: 1 step failed$/m);
+      assert.match(screen, /^◆ {2}Agents {8}Cursor$/m);
+      assert.match(screen, /^▲ {2}Failed {8}Codex: could not add the plugin marketplace/m);
+      assert.match(screen, /^└ {2}Fix it, then run setup again\. It is safe to run again\.$/m);
+    } finally {
+      await api.close();
+      removeDir(box.dir);
     }
   });
 

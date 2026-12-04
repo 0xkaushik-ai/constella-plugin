@@ -171,7 +171,7 @@ async function connect(ui, { env, flags, found, chosen }) {
       }),
     );
   }
-  if (!rows.length) return { picked: [], todos: [], failed: false, team: '' };
+  if (!rows.length) return { picked: [], todos: [], failed: false, problems: [], team: '' };
 
   const pad = Math.max(...rows.map((r) => r.label.length)) + 3;
   const room = () => Math.max(20, ui.columns() - pad - 10);
@@ -192,6 +192,7 @@ async function connect(ui, { env, flags, found, chosen }) {
     picked: toolRows.filter((r) => r.result.state === 'ok').map((r) => r.name),
     todos: toolRows.map((r) => r.result.todo).filter(Boolean),
     failed: rows.some((r) => r.state === 'fail'),
+    problems: rows.filter((r) => r.state === 'fail').map((r) => ({ label: r.label, text: r.text })),
     team: teamRow && teamRow.team.ok ? teamRow.team.label : '',
   };
 }
@@ -361,15 +362,24 @@ export async function readFileScreen(ui, { found, flags, checked }) {
 // ---------------------------------------------------------------------------------------------- screen 7
 
 /** Screen 7: what is set up, then the tips box, then the steps only the person can do. */
-function ready(ui, { found, picked, team, memoryRow, todos, nodeNote = '' }) {
+function ready(ui, { found, picked, team, memoryRow, todos, nodeNote = '', problems = [], importFailed = false }) {
   const { c } = ui;
   const names = new Map(TOOLS);
   const row = (label, text) => `${c.green('◆')}  ${label.padEnd(13)} ${text}`;
+  // A step that failed is said here too, not only on its own screen: setup then exits 1, and a terminal that
+  // colors a failed command (Warp) must not sit under a screen that only says "ready".
+  const failed = problems.map((p) => [p.label, p.text]);
+  if (importFailed) failed.push(['Files', 'not all were read (see above)']);
   const rows = [row('Signed in', found.email || 'yes')];
   rows.push(row('Agents', picked.length ? picked.map((n) => names.get(n)).join(' · ') : c.dim('none yet — your key is saved; install one and run setup again')));
   if (team) rows.push(row('Team', team));
   if (memoryRow) rows.push(row('Memory', memoryRow));
-  ui.write(['', `${c.gray('┌')}  Constella is ready`, c.gray('│'), ...rows, c.gray('└'), '']);
+  for (const [label, text] of failed) {
+    rows.push(`${c.red('▲')}  ${'Failed'.padEnd(13)} ${label}: ${c.dim(fit(text, Math.max(20, ui.columns() - 32 - label.length)))}`);
+  }
+  const title = failed.length ? `Almost ready: ${count(failed.length, 'step')} failed` : 'Constella is ready';
+  const end = failed.length ? `${c.gray('└')}  Fix it, then run setup again. It is safe to run again.` : c.gray('└');
+  ui.write(['', `${c.gray('┌')}  ${title}`, c.gray('│'), ...rows, end, '']);
   ui.write(
     tipsBox(
       'Tips',
@@ -454,7 +464,7 @@ export async function runGuidedSetup({ env = process.env, flags = {}, cliPath, i
   }
 
   // Screen 7: ready + tips.
-  ready(ui, { found, picked: linked.picked, team: linked.team, memoryRow, todos: linked.todos, nodeNote: nodePathNote(env) });
+  ready(ui, { found, picked: linked.picked, team: linked.team, memoryRow, todos: linked.todos, nodeNote: nodePathNote(env), problems: linked.problems, importFailed });
   return linked.failed || importFailed ? 1 : 0;
 }
 
