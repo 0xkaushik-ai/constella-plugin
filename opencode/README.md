@@ -19,11 +19,13 @@ Shared workspace + private personal memory for **OpenCode v2** (`@opencode/plugi
 
 ## Quick setup (solo / personal OpenCode v2 — 1 step)
 
-Run one command (or paste it into OpenCode):
+Run one command in a terminal:
 
 ```sh
-npx -y constella@latest setup
+npx constella
 ```
+
+Or ask OpenCode to run `npx -y constella@latest setup` for you.
 
 It signs you in once in the browser, saves your personal key (`csk_...`) to `~/.constella/credentials.json` (mode `600`), installs the OpenCode plugin locally into `~/.constella/opencode-plugin`, and registers it in `~/.config/opencode/opencode.json` (no API key is written into OpenCode's settings). Use `--only opencode` to configure OpenCode alone.
 

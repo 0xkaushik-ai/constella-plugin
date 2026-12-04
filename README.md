@@ -42,7 +42,13 @@ finish in the browser, then run the same command again. At the end, tell me the 
 Never print my API key.
 ```
 
-Or run the command yourself in a terminal: `npx -y constella@latest setup`.
+Or type this yourself in a terminal. That is the whole install:
+
+```sh
+npx constella
+```
+
+With nothing after it, it starts the guided setup below. npx checks for the newest version each time, so there is nothing to update. (An AI agent should run `npx -y constella@latest setup`, as in the prompt above: `-y` skips npx's "Ok to proceed?" question, and `setup` is needed because an agent has no keyboard for the guided screens.)
 
 What it does:
 
