@@ -28,7 +28,7 @@ The plugin folder is two levels above this file (`../../scripts/constella.mjs`).
      `node "[plugin folder]/scripts/constella.mjs" team invite <email> --team <team_id>`
    - Create an empty team without inviting anyone yet:
      `node "[plugin folder]/scripts/constella.mjs" team create --name "<Team Name>"`
-4. Share the returned `invite_url` and 1-command `cli_command` (`npx -y github:Beemo-AI/constella-plugin setup --join <token>`) with the user.
+4. Share the returned `invite_url` and 1-command `cli_command` (`npx -y constella@latest setup --join <token>`) with the user.
 5. Offer to link the current repo so teammates who clone it get shared memory automatically:
    `node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>` (writes `.constella.json`).
 
@@ -39,4 +39,4 @@ The plugin folder is two levels above this file (`../../scripts/constella.mjs`).
 - **Cancel a pending invite:** `node "[plugin folder]/scripts/constella.mjs" team cancel <team-id> <email>`
 - **Link this repo to a team:** `node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>`
 
-If the CLI reports `No key found`, tell the user to run `npx -y github:Beemo-AI/constella-plugin setup` once in their terminal to sign in, then retry.
+If the CLI reports `No key found`, tell the user to run `npx -y constella@latest setup` once in their terminal to sign in, then retry.

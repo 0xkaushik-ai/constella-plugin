@@ -1,16 +1,45 @@
 {
-  "name": "constella-plugin",
-  "version": "0.3.0",
-  "private": true,
-  "description": "Constella memory for coding agents: a Claude Code plugin, Codex hooks, skills and a tiny CLI.",
+  "name": "constella",
+  "version": "0.3.1",
+  "description": "One memory for all your coding agents. Set up Constella memory in Claude Code, Codex, Cursor and OpenCode with one command: npx constella@latest setup",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://www.constella.app/dev/docs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Beemo-AI/constella-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Beemo-AI/constella-plugin/issues"
+  },
+  "keywords": [
+    "constella",
+    "memory",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "mcp",
+    "ai-agents"
+  ],
   "engines": {
     "node": ">=18"
   },
   "bin": {
     "constella": "scripts/constella.mjs"
   },
+  "files": [
+    "scripts/",
+    "opencode/",
+    "skills/",
+    "hooks/",
+    "claude-code/",
+    "codex/",
+    "cursor/",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    "AGENTS.snippet.md"
+  ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "vendor": "node dev/vendor.mjs",

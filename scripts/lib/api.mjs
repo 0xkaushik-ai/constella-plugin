@@ -19,8 +19,9 @@ function readVersion() {
 
 export const VERSION = readVersion();
 export const DEFAULT_API = 'https://api.constella.app';
-// How a person runs this CLI. One place, so it changes once when the short npm name is published.
-export const COMMAND = 'npx -y github:Beemo-AI/constella-plugin';
+// How a person runs this CLI: the npm package `constella`. `@latest`, because npx keeps using a copy it already
+// has unless told to look for a newer one.
+export const COMMAND = 'npx -y constella@latest';
 
 /** CONSTELLA_API_URL with no trailing slash, or '' when the person did not set one. */
 function wantedBase(env) {

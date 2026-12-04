@@ -127,7 +127,7 @@ Team management runs through the Constella CLI (`node "[plugin folder]/scripts/c
 - **Invite a teammate:**
   1. Check `team list` first. If the user did not give the teammate's email address, ask for it. If the user has no team yet (or wants a new one) and did not name it, **always ask them what to name the team** — never guess a team name.
   2. Run `node "[plugin folder]/scripts/constella.mjs" team invite <email> --team-name "<Name>"` (or `--team <team_id>` for an existing team they administer).
-  3. Share the returned `invite_url` and 1-command `cli_command` (`npx -y github:Beemo-AI/constella-plugin setup --join <token>`) with the user, and offer to create/commit `.constella.json` (`node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>`) so every teammate who clones this repo gets shared memory automatically.
+  3. Share the returned `invite_url` and 1-command `cli_command` (`npx -y constella@latest setup --join <token>`) with the user, and offer to create/commit `.constella.json` (`node "[plugin folder]/scripts/constella.mjs" team link --team team:<id>`) so every teammate who clones this repo gets shared memory automatically.
 - **Join a team:** If the user pastes an invite link/token (or asks to accept a pending invite from `team list`), run `node "[plugin folder]/scripts/constella.mjs" team join <link|token|team-id>`.
 
 ## 11. Integrating Constella into an app, code, agents, or API

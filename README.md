@@ -25,7 +25,7 @@ The repo is `Beemo-AI/constella-plugin` on GitHub. You can install from there, o
 | `AGENTS.snippet.md` | The same rules as a block to paste into `AGENTS.md`, for tools without skills. |
 | `codex/`, `cursor/`, `opencode/` | Setup for Codex and Cursor, plus the OpenCode v2 plugin (`@opencode/plugin`). |
 
-No npm packages. It needs Node 18 or newer.
+No dependencies. It needs Node 18 or newer. The command line tool is the npm package [`constella`](https://www.npmjs.com/package/constella).
 
 ## Set up in one step
 
@@ -35,14 +35,14 @@ Paste this into Claude Code or Codex:
 Set up Constella memory for my coding agents. Run this command and wait for it to finish
 (give it two minutes; it needs the network and writes to my home folder, so ask me if you need permission):
 
-  npx -y github:Beemo-AI/constella-plugin setup
+  npx -y constella@latest setup
 
 It opens my browser so I can sign in to Constella. If it says it is still waiting for me, tell me to
 finish in the browser, then run the same command again. At the end, tell me the steps it says only I can do.
 Never print my API key.
 ```
 
-Or run the command yourself in a terminal: `npx -y github:Beemo-AI/constella-plugin setup`.
+Or run the command yourself in a terminal: `npx -y constella@latest setup`.
 
 What it does:
 
@@ -56,17 +56,17 @@ What it does:
 **Start with existing files.** Setup can load one or more text files (`.md`, `.mdx`, `.txt` — separate multiple paths with commas): they go into your Constella Library and are read into memories your coding agents can recall. Files leave this computer, and setup says so before anything is sent. Files that look like secrets (`.env`, keys) are refused. Later, or for more files:
 
 ```sh
-npx -y github:Beemo-AI/constella-plugin import ./docs/decisions.md ./CLAUDE.md
+npx -y constella@latest import ./docs/decisions.md ./CLAUDE.md
 ```
 
 A file inside a git repo is pinned to that repo. Importing the same file again updates its memories: new ones are added, ones no longer in the file are removed, and anything an agent or you changed since is left alone.
 
 It is safe to run again: it repairs and updates. Good to know:
 
-- No browser on this machine (SSH, a cloud box)? Make a key in the Constella app (**Settings > Developer**) and run `CONSTELLA_API_KEY=csk_... npx -y github:Beemo-AI/constella-plugin setup`.
+- No browser on this machine (SSH, a cloud box)? Make a key in the Constella app (**Settings > Developer**) and run `CONSTELLA_API_KEY=csk_... npx -y constella@latest setup`.
 - `--only claude,codex` sets up just those tools. `--no-open` prints the sign-in link instead of opening it.
 - `--file <path>` brings that file in during setup (no question asked). `--join <invite>` joins a team. `--wait <seconds>` caps the wait for the sign-in (guided: 600, plain: 100).
-- `npx -y github:Beemo-AI/constella-plugin logout` forgets the saved key. `doctor` checks the setup.
+- `npx -y constella@latest logout` forgets the saved key. `doctor` checks the setup.
 - Codex keeps the key inside `~/.codex/config.toml` and Cursor inside `~/.cursor/mcp.json` (both are files only you can read). Claude Code's settings never hold it.
 - **Claude Code updates the plugin by itself.** Setup turns on auto-update for the `constella` marketplace (`"autoUpdate": true` in `~/.claude/settings.json`). A few minutes into a session Claude Code fetches the newest version; it loads in your next session, or now with `/reload-plugins`. To turn it off, set that value to `false`; setup keeps your choice.
 

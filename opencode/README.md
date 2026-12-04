@@ -22,7 +22,7 @@ Shared workspace + private personal memory for **OpenCode v2** (`@opencode/plugi
 Run one command (or paste it into OpenCode):
 
 ```sh
-npx -y github:Beemo-AI/constella-plugin setup
+npx -y constella@latest setup
 ```
 
 It signs you in once in the browser, saves your personal key (`csk_...`) to `~/.constella/credentials.json` (mode `600`), installs the OpenCode plugin locally into `~/.constella/opencode-plugin`, and registers it in `~/.config/opencode/opencode.json` (no API key is written into OpenCode's settings). Use `--only opencode` to configure OpenCode alone.
