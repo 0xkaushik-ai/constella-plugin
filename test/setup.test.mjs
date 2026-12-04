@@ -10,6 +10,7 @@ import { describe, test } from 'node:test';
 import { CLI, FAKE_KEY, ROOT, cleanEnv, fakeApi, makeRepo, removeDir, run, runHook, tempDir } from './helpers.mjs';
 import { apiBase, apiKey } from '../scripts/lib/api.mjs';
 import { readCredentials, sameServer, savedFor, writeCredentials } from '../scripts/lib/credentials.mjs';
+import { WEB_APP_URL, page, terminalApp } from '../scripts/lib/signin.mjs';
 import { withClaudeAutoUpdate, withCodexServer } from '../scripts/lib/tools.mjs';
 
 const HEADERS = path.join(ROOT, 'scripts', 'mcp-headers.mjs');
@@ -245,6 +246,65 @@ describe('constella setup', () => {
       assert.ok(token.get('code_verifier').length >= 43);
       for (const out of [first, second]) assert.ok(!out.stdout.includes(FAKE_KEY) && !out.stderr.includes(FAKE_KEY));
       assert.ok(!constella.calls.some((c) => c.path !== '/platform/v1/me/tools' && `${c.query}${c.body}`.includes(FAKE_KEY)));
+    } finally {
+      stopHelper(box.home);
+      await constella.close();
+      removeDir(box.dir);
+    }
+  });
+
+  test('the signed-in page: a big "Back to <terminal>" button in the card, the apps small underneath', () => {
+    assert.deepEqual(terminalApp({ __CFBundleIdentifier: 'dev.warp.Warp-Stable' }, 'darwin'), { id: 'dev.warp.Warp-Stable', name: 'Warp' });
+    assert.deepEqual(terminalApp({ __CFBundleIdentifier: 'com.example.shell' }, 'darwin'), { id: 'com.example.shell', name: '' });
+    assert.equal(terminalApp({ __CFBundleIdentifier: 'dev.warp.Warp-Stable' }, 'linux'), null);
+    assert.equal(terminalApp({ __CFBundleIdentifier: 'x"; rm -rf ~' }, 'darwin'), null);
+    assert.equal(terminalApp({}, 'darwin'), null);
+
+    const token = 'abcdefghijklmnop0123';
+    const html = page('You are signed in as me@example.com', 'You can go back to your terminal.', { success: true, email: 'me@example.com', back: { name: 'Warp' }, backToken: token });
+    const [card, below] = html.split('</main>');
+    assert.match(card, /<button class="btn primary" id="back" type="button">Back to Warp<\/button>/);
+    assert.ok(card.includes(`fetch('/back?t=${token}', { method: 'POST' })`));
+    assert.ok(!card.includes('class="apps"'), 'the apps are not in the card');
+    assert.match(below, /<section class="more">/);
+    assert.match(below, /class="apps"/);
+    assert.ok(below.includes(`<a href="${WEB_APP_URL}" target="_blank" rel="noopener">Open Constella</a>`));
+    assert.match(below, /\(<strong>me@example\.com<\/strong>\)/);
+    assert.ok(!html.includes('Download Desktop App') && !html.includes('Open Web App'));
+    // An unknown app still gets the button; no app (not a Mac) or no token gets none.
+    assert.match(page('t', 'x', { back: { name: '' }, backToken: token }), />Back to terminal<\/button>/);
+    assert.ok(!page('t', 'x', { success: true }).includes('id="back"'));
+    assert.ok(!page('t', 'x', { back: { name: 'Warp' }, backToken: 'short' }).includes('id="back"'));
+    // A page that is not the signed-in one has no apps section.
+    assert.ok(!page('Sign-in did not finish', 'x').includes('class="more"'));
+  });
+
+  test('on a Mac, the page\'s button brings the terminal back, only with the page\'s token, then the helper ends', { skip: process.platform !== 'darwin' }, async () => {
+    const box = sandbox();
+    const constella = await fakeConstella();
+    // CONSTELLA_NO_BROWSER (set for every test) keeps the helper from really switching apps.
+    const env = box.env({ CONSTELLA_API_URL: constella.url, __CFBundleIdentifier: 'dev.warp.Warp-Stable' });
+    try {
+      const first = await run(CLI, ['setup', '--wait', '1', '--only', 'cursor'], { env });
+      assert.equal(first.code, 3, first.stdout + first.stderr);
+      const link = first.stdout.match(/^(http\S+\/mcp\/oauth\/authorize\?\S+)$/m)[1];
+      const helper = new URL(new URL(link).searchParams.get('redirect_uri')).origin;
+      const html = await (await fetch(link)).text();
+      assert.match(html, />Back to Warp<\/button>/);
+      const token = html.match(/fetch\('\/back\?t=([A-Za-z0-9_-]+)'/)[1];
+      assert.equal((await fetch(`${helper}/back?t=wrong`, { method: 'POST' })).status, 403);
+      assert.equal((await fetch(`${helper}/back`)).status, 404); // only a POST
+      const back = await fetch(`${helper}/back?t=${token}`, { method: 'POST' });
+      assert.equal(back.status, 200);
+      assert.deepEqual(await back.json(), { ok: true });
+      // The button was used: the helper stops listening right away instead of waiting out its 2 minutes.
+      let gone = false;
+      for (let i = 0; i < 50 && !gone; i += 1) {
+        gone = await fetch(`${helper}/back?t=${token}`, { method: 'POST' }).then(() => false, () => true);
+        if (!gone) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(gone, 'the helper ended');
+      assert.equal(readCredentials(env).api_key, FAKE_KEY);
     } finally {
       stopHelper(box.home);
       await constella.close();
