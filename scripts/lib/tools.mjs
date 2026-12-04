@@ -7,10 +7,12 @@
 //                sees no shell variables). Hook trust stays with the person: Codex wants a human to do it.
 //   Cursor       adds the server to ~/.cursor/mcp.json.
 //
-// Every function returns { state: 'ok' | 'skip' | 'FAIL', text, todo? } and never throws. `todo` is a step
-// only the person can do. The key is never printed and never passed on a command line.
+// Every function is async (so a spinner can move while a tool's own command runs), resolves to
+// { state: 'ok' | 'skip' | 'FAIL', text, short?, todo? } and never throws. `text` is the full line for plain
+// mode, `short` the few words the guided screen shows, `todo` a step only the person can do. The key is never
+// printed and never passed on a command line.
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,15 +27,51 @@ const OPENCODE_PLUGIN_FILES = ['index.mjs', 'plugin.mjs', 'client.mjs', 'format.
 export const MARKETPLACE_SOURCE = 'Beemo-AI/constella-plugin';
 const PLUGIN = 'constella@constella';
 
-/** Run a command and collect what it printed. Never throws; a missing program gives code 127. */
+/** Run a command and collect what it printed. Never throws or rejects; a missing program gives code 127. */
 export function run(cmd, args, { env = process.env, timeoutMs = 180000 } = {}) {
-  const res = spawnSync(cmd, args, { env, encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  if (res.error) return { code: res.error.code === 'ENOENT' ? 127 : 1, out: String(res.error.message || '') };
-  return { code: res.status === null ? 1 : res.status, out: `${res.stdout || ''}${res.stderr || ''}` };
+  return new Promise((resolve) => {
+    let out = '';
+    let settled = false;
+    const done = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, out });
+    };
+    let child;
+    try {
+      child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (err) {
+      resolve({ code: err && err.code === 'ENOENT' ? 127 : 1, out: String((err && err.message) || err) });
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      done(1);
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (out += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (out += chunk));
+    child.on('error', (err) => {
+      out += String((err && err.message) || '');
+      done(err && err.code === 'ENOENT' ? 127 : 1);
+    });
+    child.on('close', (code) => done(code === null ? 1 : code));
+  });
 }
 
-function found(cmd, env) {
-  return run(cmd, ['--version'], { env, timeoutMs: 20000 }).code === 0;
+async function found(cmd, env) {
+  return (await run(cmd, ['--version'], { env, timeoutMs: 20000 })).code === 0;
+}
+
+/**
+ * Which AI tools are on this computer: { claude, codex, cursor, opencode }, each true or false.
+ * The same checks the setup steps make, so a tool shown as "found" is one setup can connect.
+ */
+export async function detectTools(env = process.env) {
+  const [claude, codex, opencode] = await Promise.all([found('claude', env), found('codex', env), found('opencode', env)]);
+  const cursor = fs.existsSync(env.CONSTELLA_CURSOR_HOME || path.join(os.homedir(), '.cursor'));
+  const openCodeDir = Boolean(env.CONSTELLA_OPENCODE_HOME && fs.existsSync(env.CONSTELLA_OPENCODE_HOME));
+  return { claude, codex, cursor, opencode: opencode || openCodeDir };
 }
 
 function lastLine(text) {
@@ -61,36 +99,40 @@ function modeOf(file, fallback) {
  * Install (or update) the plugin in Claude Code. `source` is the marketplace to add: the GitHub repo by
  * default, or a local folder (CONSTELLA_PLUGIN_SOURCE) when trying a copy that is not pushed yet.
  */
-export function setUpClaudeCode({ env = process.env, mcp, source = MARKETPLACE_SOURCE } = {}) {
-  if (!found('claude', env)) return { state: 'skip', text: 'not found on this computer' };
+export async function setUpClaudeCode({ env = process.env, mcp, source = MARKETPLACE_SOURCE } = {}) {
+  if (!(await found('claude', env))) return { state: 'skip', text: 'not found on this computer' };
 
   // Add the marketplace (a no-op or an error when it is already there), then always bring it up to date.
-  const added = run('claude', ['plugin', 'marketplace', 'add', source], { env });
-  const updated = run('claude', ['plugin', 'marketplace', 'update', 'constella'], { env });
+  const added = await run('claude', ['plugin', 'marketplace', 'add', source], { env });
+  const updated = await run('claude', ['plugin', 'marketplace', 'update', 'constella'], { env });
   if (added.code !== 0 && updated.code !== 0) {
     return { state: 'FAIL', text: `could not add the plugin marketplace: ${lastLine(added.out) || lastLine(updated.out)}` };
   }
-  const installed = run('claude', ['plugin', 'install', PLUGIN], { env });
+  const installed = await run('claude', ['plugin', 'install', PLUGIN], { env });
   if (installed.code !== 0 && !/already installed/i.test(installed.out)) {
     return { state: 'FAIL', text: `could not install the plugin: ${lastLine(installed.out)}` };
   }
-  run('claude', ['plugin', 'update', PLUGIN], { env }); // a no-op when it is already the newest
-  run('claude', ['plugin', 'enable', PLUGIN], { env }); // a no-op when it is already on
+  await run('claude', ['plugin', 'update', PLUGIN], { env }); // a no-op when it is already the newest
+  await run('claude', ['plugin', 'enable', PLUGIN], { env }); // a no-op when it is already on
 
   // Turn on auto-update, so a push to the plugin repo reaches this person without running setup again.
   const auto = turnOnClaudeAutoUpdate(env, source);
-  const done = (result) => {
+  const done = (first) => {
+    let result = first;
+    if (auto === 'on' && !result.todo) result = { ...result, short: `${result.short} · updates itself` };
+    if (result.todo) result = { ...result, short: `${result.short} · one step left for you (below)` };
     if (auto === 'off') return { ...result, text: `${result.text} (auto-update is off: you turned it off)` };
     if (auto === 'unreadable') {
       const todo = 'Claude Code: type /plugin, open Marketplaces, pick "constella" and turn auto-update on (setup could not change ~/.claude/settings.json)';
-      return { ...result, todo: result.todo ? `${result.todo}. Also: ${todo}` : todo };
+      const short = result.todo ? result.short : `${result.short} · one step left for you (below)`;
+      return { ...result, short, todo: result.todo ? `${result.todo}. Also: ${todo}` : todo };
     }
     return result;
   };
 
   // A `constella` server the person added themselves wins over the plugin's copy (Claude Code keeps one per
   // address). With a key and no catalog header that server gives the older tool names, and the skills can't save.
-  const own = run('claude', ['mcp', 'get', 'constella'], { env, timeoutMs: 60000 });
+  const own = await run('claude', ['mcp', 'get', 'constella'], { env, timeoutMs: 60000 });
   const ownUrl = (own.out.match(/^\s*URL:\s*(\S+)/m) || [])[1] || '';
   if (own.code === 0 && ownUrl && sameServer(ownUrl, mcp)) {
     const scope = /Scope:\s*Local/i.test(own.out) ? 'local' : /Scope:\s*Project/i.test(own.out) ? 'project' : 'user';
@@ -98,12 +140,13 @@ export function setUpClaudeCode({ env = process.env, mcp, source = MARKETPLACE_S
       return done({
         state: 'ok',
         text: 'plugin installed, but your own "constella" server is used and it gives the older tool names',
+        short: 'plugin installed',
         todo: `Claude Code: remove your older Constella server so the plugin's own one is used: claude mcp remove constella -s ${scope}`,
       });
     }
-    return done({ state: 'ok', text: 'plugin installed (skills and hooks); the memory tools come from the "constella" server you already added' });
+    return done({ state: 'ok', text: 'plugin installed (skills and hooks); the memory tools come from the "constella" server you already added', short: 'plugin installed' });
   }
-  return done({ state: 'ok', text: 'plugin installed; its memory tools, skills and hooks use your saved key' });
+  return done({ state: 'ok', text: 'plugin installed; its memory tools, skills and hooks use your saved key', short: 'plugin installed' });
 }
 
 /** Claude Code's own folder: CLAUDE_CONFIG_DIR, else ~/.claude. */
@@ -199,13 +242,13 @@ function codexBlock(mcp, key) {
 }
 
 /** Install the plugin in Codex and point its `constella` server at the saved key. */
-export function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_SOURCE } = {}) {
-  if (!found('codex', env)) return { state: 'skip', text: 'not found on this computer' };
+export async function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_SOURCE } = {}) {
+  if (!(await found('codex', env))) return { state: 'skip', text: 'not found on this computer' };
 
-  const added = run('codex', ['plugin', 'marketplace', 'add', source], { env });
+  const added = await run('codex', ['plugin', 'marketplace', 'add', source], { env });
   if (added.code !== 0) return { state: 'FAIL', text: `could not add the plugin marketplace: ${lastLine(added.out)}` };
-  run('codex', ['plugin', 'marketplace', 'upgrade', 'constella'], { env });
-  const installed = run('codex', ['plugin', 'add', PLUGIN], { env });
+  await run('codex', ['plugin', 'marketplace', 'upgrade', 'constella'], { env });
+  const installed = await run('codex', ['plugin', 'add', PLUGIN], { env });
   if (installed.code !== 0) return { state: 'FAIL', text: `could not install the plugin: ${lastLine(installed.out)}` };
 
   const file = path.join(codexHome(env), 'config.toml');
@@ -222,7 +265,7 @@ export function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_S
     return { state: 'FAIL', text: `plugin installed, but ${file} could not be written (${String((err && err.message) || err)})` };
   }
   // Let Codex read its own settings back. If it can't, put the file back exactly as it was.
-  const check = run('codex', ['mcp', 'list'], { env, timeoutMs: 60000 });
+  const check = await run('codex', ['mcp', 'list'], { env, timeoutMs: 60000 });
   if (check.code !== 0 || !/^constella\s/m.test(check.out)) {
     try {
       writeFileAtomic(file, before, mode);
@@ -236,8 +279,9 @@ export function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_S
   return {
     state: 'ok',
     text: `plugin installed; the memory tools use your saved key (written to ${file})`,
+    short: trusted ? 'plugin installed' : 'plugin installed · one step left for you (below)',
     todo: trusted
-      ? 'Codex: if a new session shows no Constella memory block, type /hooks and trust the Constella hooks again (Codex asks again after a plugin update).'
+      ? 'Codex: if a new session does not load your Constella memory, type /hooks and trust the Constella hooks again (Codex asks again after a plugin update).'
       : 'Codex: start Codex, type /hooks, and trust the Constella hooks. In the Codex app: Settings > Hooks. Until then memory does not load by itself.',
   };
 }
@@ -245,7 +289,7 @@ export function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_S
 // ----------------------------------------------------------------------------------------------------- Cursor
 
 /** Add the server to ~/.cursor/mcp.json, when Cursor has been used on this computer. */
-export function setUpCursor({ env = process.env, mcp, key } = {}) {
+export async function setUpCursor({ env = process.env, mcp, key } = {}) {
   const dir = env.CONSTELLA_CURSOR_HOME || path.join(os.homedir(), '.cursor');
   if (!fs.existsSync(dir)) return { state: 'skip', text: 'not found on this computer' };
   const file = path.join(dir, 'mcp.json');
@@ -266,7 +310,7 @@ export function setUpCursor({ env = process.env, mcp, key } = {}) {
   } catch (err) {
     return { state: 'FAIL', text: `${file} could not be written (${String((err && err.message) || err)})` };
   }
-  return { state: 'ok', text: `memory tools added to ${file} (Cursor has no hooks: its skills are a copy step, see cursor/README.md)` };
+  return { state: 'ok', text: `memory tools added to ${file} (Cursor has no hooks: its skills are a copy step, see cursor/README.md)`, short: 'memory tools added' };
 }
 
 // --------------------------------------------------------------------------------------------------- OpenCode
@@ -367,9 +411,9 @@ function installOpenCodeFiles(env) {
  * Install the Constella OpenCode v2 plugin when OpenCode is installed on this computer.
  * Writes NO secrets into `opencode.json` — the plugin reads `~/.constella/credentials.json` directly.
  */
-export function setUpOpenCode({ env = process.env, source } = {}) {
+export async function setUpOpenCode({ env = process.env, source } = {}) {
   const explicitDir = Boolean(env.CONSTELLA_OPENCODE_HOME && fs.existsSync(env.CONSTELLA_OPENCODE_HOME));
-  if (!found('opencode', env) && !explicitDir) return { state: 'skip', text: 'not found on this computer' };
+  if (!explicitDir && !(await found('opencode', env))) return { state: 'skip', text: 'not found on this computer' };
 
   const dir = openCodeHome(env);
   fs.mkdirSync(dir, { recursive: true });
@@ -404,5 +448,5 @@ export function setUpOpenCode({ env = process.env, source } = {}) {
   } catch (err) {
     return { state: 'FAIL', text: `${file} could not be written (${String((err && err.message) || err)})` };
   }
-  return { state: 'ok', text: `plugin registered in ${file} (reads your saved key from ~/.constella/credentials.json)` };
+  return { state: 'ok', text: `plugin registered in ${file} (reads your saved key from ~/.constella/credentials.json)`, short: 'plugin installed' };
 }

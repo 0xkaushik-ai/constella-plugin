@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, handoffId, startBlock } from '../scripts/lib/format.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);
 const HOUR = 3600 * 1000;
@@ -156,5 +161,50 @@ describe('fallbackBlock and fileBlock', () => {
     assert.ok(text.length <= FILE_CAP);
     assert.ok(text.startsWith('Constella memory pinned to src/a.ts or its folders'));
     assert.match(text, /more: memory_recall/);
+  });
+
+  test('prompts across all coding-agent surfaces instruct logging non-implementation remember/forget/update in Constella', () => {
+    const startPersonal = startBlock({ repo: 'acme/widget', branch: 'main', sources: [], now: NOW });
+    const startTeam = startBlock({ repo: 'acme/widget', branch: 'main', sources: [], teamBox: 'team:t1', saveTo: 'team:t1', now: NOW });
+    const fbPersonal = fallbackBlock({ repo: 'acme/widget', branch: 'main' });
+    const fbTeam = fallbackBlock({ repo: 'acme/widget', branch: 'main', teamBox: 'team:t1', saveTo: 'team:t1' });
+    const skill = fs.readFileSync(path.join(ROOT, 'skills', 'memory', 'SKILL.md'), 'utf8');
+    const snippet = fs.readFileSync(path.join(ROOT, 'AGENTS.snippet.md'), 'utf8');
+    const ocFormat = fs.readFileSync(path.join(ROOT, 'opencode', 'format.mjs'), 'utf8');
+    for (const [label, body] of [
+      ['startBlock personal', startPersonal],
+      ['startBlock team', startTeam],
+      ['fallbackBlock personal', fbPersonal],
+      ['fallbackBlock team', fbTeam],
+      ['skills/memory/SKILL.md', skill],
+      ['AGENTS.snippet.md', snippet],
+      ['opencode/format.mjs', ocFormat],
+    ]) {
+      assert.match(body, /remember.*forget.*update/i, `${label} mentions remember/forget/update`);
+      assert.match(body, /not implementation-related/i, `${label} scopes to non-implementation requests`);
+      assert.match(body, /memory_forget|constella_forget/, `${label} names forget tool`);
+    }
+  });
+
+  test('team creation and teammate invites are advertised in skill descriptions and hooks', () => {
+    const teamSkill = fs.readFileSync(path.join(ROOT, 'skills', 'team', 'SKILL.md'), 'utf8');
+    const memorySkill = fs.readFileSync(path.join(ROOT, 'skills', 'memory', 'SKILL.md'), 'utf8');
+    const teamFront = teamSkill.split('---')[1] || '';
+    const memoryFront = memorySkill.split('---')[1] || '';
+    assert.match(teamFront, /name:\s*team/);
+    assert.match(teamFront, /team/i);
+    assert.match(teamFront, /invite/i);
+    assert.match(teamSkill, /team list/);
+    assert.match(teamSkill, /team invite/);
+    assert.match(memoryFront, /team/i);
+    assert.match(memoryFront, /invite/i);
+    for (const block of [
+      startBlock({ repo: 'acme/widget', branch: 'main', sources: [], now: NOW }),
+      startBlock({ repo: 'acme/widget', branch: 'main', sources: [], teamBox: 'team:t1', saveTo: 'team:t1', now: NOW }),
+      fallbackBlock({ repo: 'acme/widget', branch: 'main' }),
+      fallbackBlock({ repo: 'acme/widget', branch: 'main', teamBox: 'team:t1', saveTo: 'team:t1' }),
+    ]) {
+      assert.match(block, /constella:team/);
+    }
   });
 });

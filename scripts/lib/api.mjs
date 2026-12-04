@@ -3,10 +3,24 @@
 // Errors come back as {"detail": {"code", "message"}}. Auth is `Authorization: Bearer <key>`;
 // `X-Constella-Client` names the AI tool, so the server files its saves under that tool.
 
+import fs from 'node:fs';
+
 import { savedFor } from './credentials.mjs';
 
-export const VERSION = '0.2.0';
+/** The plugin's version: the one in package.json (the only place it is written). '0.0.0' when unreadable. */
+function readVersion() {
+  try {
+    const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+    return typeof version === 'string' && version ? version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export const VERSION = readVersion();
 export const DEFAULT_API = 'https://api.constella.app';
+// How a person runs this CLI. One place, so it changes once when the short npm name is published.
+export const COMMAND = 'npx -y github:Beemo-AI/constella-plugin';
 
 /** CONSTELLA_API_URL with no trailing slash, or '' when the person did not set one. */
 function wantedBase(env) {
@@ -127,10 +141,10 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
 }
 
 /**
- * Call one Constella self-service team route (`/platform/v1/me/teams...`). Never throws.
+ * Call one of the person's own routes (`/platform/v1/me<path>`). Never throws.
  * Returns { ok, status, data, code, message, detail, error }.
  */
-export async function callMeTeams({ base, key, client = 'agents', method = 'GET', path = '', body = null, timeoutMs = 15000 }) {
+export async function callMe({ base, key, client = 'agents', method = 'GET', path = '', body = null, timeoutMs = 15000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)));
   try {
@@ -146,7 +160,7 @@ export async function callMeTeams({ base, key, client = 'agents', method = 'GET'
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
-    const response = await fetch(`${base}/platform/v1/me/teams${suffix}`, init);
+    const response = await fetch(`${base}/platform/v1/me${suffix}`, init);
     const text = await response.text();
     let parsed;
     try {
@@ -156,7 +170,7 @@ export async function callMeTeams({ base, key, client = 'agents', method = 'GET'
     }
     const isObject = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
     if (response.ok && isObject) return { ok: true, status: response.status, data: parsed };
-    const detail = isObject && parsed.detail && typeof parsed.detail === 'object' ? parsed.detail : {};
+    const detail = isObject && parsed.detail && typeof parsed.detail === 'object' && !Array.isArray(parsed.detail) ? parsed.detail : {};
     return {
       ok: false,
       status: response.status,
@@ -171,4 +185,10 @@ export async function callMeTeams({ base, key, client = 'agents', method = 'GET'
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Call one Constella self-service team route (`/platform/v1/me/teams...`). Never throws. Same answer as `callMe`. */
+export function callMeTeams({ path = '', ...rest }) {
+  const suffix = path ? (path.startsWith('/') ? path : `/${path}`) : '';
+  return callMe({ ...rest, path: `/teams${suffix}` });
 }

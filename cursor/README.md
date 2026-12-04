@@ -46,14 +46,14 @@ Or let a tool write the entry for you (not run here): `npx add-mcp https://api.c
 
 ## 2. The skills
 
-Copy the three folders in `skills/` (`memory`, `init`, `handoff`) into one of these:
+Copy the four folders in `skills/` (`memory`, `init`, `handoff`, `team`) into one of these:
 
 - `~/.cursor/skills/` (every project, this machine)
 - `.cursor/skills/` or `.agents/skills/` in the repo (one project)
 
 Each folder keeps its name, because a skill's `name` must match its folder. Or use `npx skills add Beemo-AI/constella-plugin -a cursor` (see the main README; not run here).
 
-Type `/memory`, `/init` or `/handoff` in Agent chat to run one. `init` has `disable-model-invocation: true`, so Cursor only runs it when you ask.
+Type `/memory`, `/init`, `/handoff` or `/team` in Agent chat to run one. `init` has `disable-model-invocation: true`, so Cursor only runs it when you ask.
 
 Cursor also reads skills from `~/.claude/skills/` and `~/.codex/skills/`. If you already copied these skills there, do not copy them again, or Cursor sees two of each.
 

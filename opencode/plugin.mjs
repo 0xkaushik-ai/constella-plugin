@@ -403,6 +403,44 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       });
 
       tools.add({
+        name: 'constella_forget',
+        description:
+          'Remove a personal Constella memory ("me") or retire a workspace memory ("workspace") by id. Use when the user asks to forget or remove a saved memory.',
+        input: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'The memory id to remove (from constella_recall or session start).' },
+            scope: {
+              type: 'string',
+              enum: ['me', 'workspace'],
+              description: '"me" (personal, default) or "workspace" (retire from the active workspace).',
+            },
+            because: { type: 'string', description: 'Optional reason when retiring a workspace memory.' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+        },
+        async execute(input) {
+          const args = {
+            id: String(input?.id || '').trim(),
+            to: resolveSaveTarget(input?.scope || 'me', activeConfig()),
+          };
+          if (input?.because) args.because = String(input.because);
+
+          const res = await client.callTool('memory_forget', args);
+          if (!res.ok) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                error: res.message || res.code || res.error || `HTTP ${res.status}`,
+              }),
+            };
+          }
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
+        },
+      });
+
+      tools.add({
         name: 'constella_upload_session',
         description:
           'Scrub and upload the current session transcript into the member\'s PRIVATE Constella box for Brain memory extraction. Raw transcripts are never shared to the workspace.',

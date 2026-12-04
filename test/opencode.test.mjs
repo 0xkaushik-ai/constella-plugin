@@ -194,10 +194,10 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     const plugin = createConstellaPlugin();
     const handle = await plugin.setup(ctx);
 
-    // All 4 v2 tools registered
+    // All 5 v2 tools registered
     assert.deepEqual(
       [...tools.keys()].sort(),
-      ['constella_fetch', 'constella_recall', 'constella_save', 'constella_upload_session']
+      ['constella_fetch', 'constella_forget', 'constella_recall', 'constella_save', 'constella_upload_session']
     );
 
     const contextHook = sessionHooks.get('context');
@@ -244,6 +244,7 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     assert.match(turn1.system[0].text, /Comp Band Q4/);
     assert.match(turn1.system[0].text, /\[id:idx-1\]/);
     assert.match(turn1.system[0].text, /https:\/\/www\.constella\.app\/dev\/docs/);
+    assert.match(turn1.system[0].text, /remember.*forget.*update.*not implementation-related/i);
     assert.doesNotMatch(turn1.system[0].text, /cps_secret_alice_token/);
 
     await handle.dispose();
@@ -262,6 +263,9 @@ test('tools: constella_recall, constella_fetch, and constella_save route workspa
     }
     if (req.url.endsWith('/tools/memory_add')) {
       return { body: { result: { id: 'rule-rubric', ref: 'pt-1', updated: false } } };
+    }
+    if (req.url.endsWith('/tools/memory_forget')) {
+      return { body: { result: { id: 'rule-rubric', forgotten: true, retired: true } } };
     }
     return { status: 404, body: {} };
   });
@@ -303,6 +307,14 @@ test('tools: constella_recall, constella_fetch, and constella_save route workspa
     assert.equal(saveArgs.agent, 'opencode');
     assert.equal(saveArgs.session_id, 'oc_sess_2');
     assert.deepEqual(saveArgs.places, [{ kind: 'role', key: 'senior-frontend' }]);
+
+    const rForget = await tools.get('constella_forget').execute(
+      { id: 'rule-rubric', scope: 'workspace', because: 'replaced by new rubric' },
+      { sessionId: 'oc_sess_2' }
+    );
+    assert.equal(JSON.parse(rForget.content).ok, true);
+    const forgetArgs = srv.requests[3].body.arguments;
+    assert.deepEqual(forgetArgs, { id: 'rule-rubric', to: 'team:ws_recruiting', because: 'replaced by new rubric' });
 
     await handle.dispose();
   } finally {
@@ -586,7 +598,7 @@ test('resolveConfig reads ~/.constella/credentials.json in personal mode only an
   }
 });
 
-test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly without writing secrets', () => {
+test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly without writing secrets', async () => {
   const parsed = parseJsonc(`{
     // comment with url https://example.com
     "$schema": "https://opencode.ai/config.json",
@@ -607,7 +619,7 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     );
 
     const env = { CONSTELLA_HOME: constellaHome, CONSTELLA_OPENCODE_HOME: opencodeHome, PATH: '/usr/bin:/bin' };
-    const r1 = setUpOpenCode({ env });
+    const r1 = await setUpOpenCode({ env });
     assert.equal(r1.state, 'ok');
 
     // Plugin files copied into stable ~/.constella/opencode-plugin folder.
@@ -626,7 +638,7 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     // Running setup a second time is idempotent (still 2 plugins, preserves custom user options).
     cfg1.plugins[1].options.recallMode = 'every_turn';
     fs.writeFileSync(path.join(opencodeHome, 'opencode.jsonc'), JSON.stringify(cfg1, null, 2));
-    const r2 = setUpOpenCode({ env });
+    const r2 = await setUpOpenCode({ env });
     assert.equal(r2.state, 'ok');
     const cfg2 = JSON.parse(fs.readFileSync(path.join(opencodeHome, 'opencode.jsonc'), 'utf8'));
     assert.equal(cfg2.plugins.length, 2);

@@ -20,7 +20,16 @@ function cli(api, args, { key = FAKE_KEY, cwd } = {}) {
 describe('constella CLI', () => {
   let api;
   before(async () => {
-    api = await fakeApi((req) => ({ status: 200, body: { result: req.url.endsWith('memory_add') ? { id: 'm1', app: 'agents', updated: false } : { sources: [] } } }));
+    api = await fakeApi((req) => ({
+      status: 200,
+      body: {
+        result: req.url.endsWith('memory_add')
+          ? { id: 'm1', app: 'agents', updated: false }
+          : req.url.endsWith('memory_forget')
+            ? { id: 'm1', forgotten: true }
+            : { sources: [] },
+      },
+    }));
   });
   after(() => api.close());
 
@@ -60,6 +69,16 @@ describe('constella CLI', () => {
     cleanup.push(loose);
     await cli(api, ['add', '--text', 'A fact.'], { cwd: loose });
     assert.deepEqual(api.requests.at(-1).body.arguments, { text: 'A fact.', to: 'me' });
+  });
+
+  test('forget: sends memory_forget with id, to and optional because', async () => {
+    const res = await cli(api, ['forget', '--id', 'old-rule', '--to', 'team:t1', '--because', 'changed']);
+    assert.equal(res.code, 0, res.stdout);
+    assert.deepEqual(JSON.parse(res.stdout), { id: 'm1', forgotten: true });
+    const req = api.requests.at(-1);
+    assert.equal(req.url, '/platform/v1/me/tools/memory_forget');
+    assert.deepEqual(req.body, { arguments: { id: 'old-rule', to: 'team:t1', because: 'changed' } });
+    assert.equal((await cli(api, ['forget'])).code, 2);
   });
 
   test('handoff: fills kind, id and place from git', async () => {

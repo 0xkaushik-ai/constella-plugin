@@ -3,13 +3,16 @@
 // It needs one secret, a Constella key (CONSTELLA_API_KEY, or the one `constella setup` saved on this
 // computer), and talks HTTPS to the Constella API. It prints JSON.
 //
-//   constella setup   [--wait s] [--no-open] [--email a@b.c] [--only claude,codex,cursor]
+//   constella setup   [--wait s] [--no-open] [--email a@b.c] [--only claude,codex,cursor] [--file path] [--plain]
 //                                                     sign in once in the browser, then set memory up in every AI tool here
+//                                                     (guided screens at a keyboard; plain lines for agents, CI and --plain)
+//   constella import  <file> [file...]                put text files in your Library and read them into coding memories
 //   constella logout                                  forget the key saved on this computer
 //   constella where                                   repo, branch and the ready-made handoff id (no key needed)
 //   constella doctor                                  setup check: one ok / FAIL / skip line each for node, repo, key, api
 //   constella recall  [--repo r] [--query q] [--files a,b] [--limit n]
 //   constella add     --text "..." [--kind k] [--id i] [--repo r] [--path p] [--replaces id] [--to me] [--title t]
+//   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
 //   constella handoff --text "..." [--repo r] [--branch b] [--replaces id] [--to me]
 //   common: [--client name]  (default "agents"; sent as X-Constella-Client)
 //
@@ -22,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { apiBase, apiKey, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
 import { handoffId } from './lib/format.mjs';
 import { detectRepo, joinAcceptBody, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
-import { runLogout, runSetup } from './lib/setup.mjs';
+import { canGuide, nodePathNote, runImport, runLogout, runSetup } from './lib/setup.mjs';
 import { runSignIn } from './lib/signin.mjs';
 import { clearTeamAccessDenied } from './lib/state.mjs';
 
@@ -31,14 +34,19 @@ process.emitWarning = () => {};
 const USAGE = `Constella memory from the command line.
 
   constella setup   (sign in once in your browser, then set memory up in Claude Code, Codex, Cursor and
-                    OpenCode on this computer; safe to run again. Options: --wait <seconds, default 100>
-                    --no-open --email <address> --only claude,codex,cursor,opencode --join <link|token>)
+                    OpenCode on this computer; safe to run again. At a keyboard it asks a few questions;
+                    for AI agents, CI or with --plain it prints plain lines. Options: --wait <seconds>
+                    --no-open --email <address> --only claude,codex,cursor,opencode --join <link|token>
+                    --file <path> (also bring that file in) --plain)
+  constella import  <file> [file...]  (.md, .mdx or .txt files, or comma-separated: they go to your Constella
+                    Library and are read into memories your coding agents can recall. Files leave this computer.)
   constella logout  (forget the key saved on this computer)
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
   constella recall  [--repo owner/name] [--query "..."] [--files a.ts,b.ts] [--scope me|me+team:<id>|all] [--limit 8]
   constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
+  constella forget  --id <id> [--to me|team:<id>] [--because "..."]
   constella handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
                     [--repo owner/name] [--branch name] [--replaces <id>] [--to me]
   constella team    list
@@ -55,11 +63,11 @@ CONSTELLA_API_URL changes the server (default https://api.constella.app).
 `;
 
 const FLAGS = new Set([
-  'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title',
+  'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'because',
   'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
-  'write-config',
+  'write-config', 'file', 'plain',
 ]);
-const SWITCHES = new Set(['no-open', 'write-config']); // flags that take no value
+const SWITCHES = new Set(['no-open', 'write-config', 'plain']); // flags that take no value
 
 /** Split argv into a command, optional positional args (for `team`), and --flag values. */
 function parseArgs(argv) {
@@ -87,7 +95,7 @@ function parseArgs(argv) {
       }
     } else if (!out.command) {
       out.command = arg;
-    } else if (out.command === 'team') {
+    } else if (out.command === 'team' || out.command === 'import') {
       out.positionals.push(arg);
     } else {
       out.error = `unexpected argument "${arg}"`;
@@ -158,6 +166,13 @@ async function buildCall(parsed, env = process.env) {
     }
     if (flags.replaces) args.replaces = flags.replaces;
     return { name: 'memory_add', args };
+  }
+  if (command === 'forget') {
+    const id = String(flags.id || '').trim();
+    if (!id) return { error: '--id is required' };
+    const args = { id, to: flags.to || saveTo(env) };
+    if (flags.because) args.because = flags.because;
+    return { name: 'memory_forget', args };
   }
   return { error: command ? `unknown command "${command}"` : 'no command given' };
 }
@@ -300,7 +315,8 @@ async function doctor(flags, env = process.env) {
   const say = (state, name, text) => lines.push(`${state.padEnd(5)} ${name.padEnd(5)} ${text}`);
 
   const major = Number(process.versions.node.split('.')[0]);
-  say(major >= 18 ? 'ok' : 'FAIL', 'node', major >= 18 ? `v${process.versions.node}` : `v${process.versions.node} is too old; Node 18 or newer is needed`);
+  const pathNote = nodePathNote(env);
+  say(major >= 18 ? 'ok' : 'FAIL', 'node', major >= 18 ? `v${process.versions.node}${pathNote ? ` (${pathNote})` : ''}` : `v${process.versions.node} is too old; Node 18 or newer is needed`);
 
   const found = await detectRepo(process.cwd(), 2000);
   const repo = flags.repo ? normalizeRepo(flags.repo) : found.top ? found.repo : '';
@@ -333,6 +349,8 @@ function print(value) {
 
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
+  // Bare `constella` at a keyboard starts setup. Without one it prints the usage, as before.
+  if (!parsed.command && !parsed.error && !parsed.help && canGuide({ flags: parsed.flags })) parsed.command = 'setup';
   if (parsed.help || (!parsed.command && !parsed.error)) {
     process.stdout.write(USAGE);
     return parsed.help ? 0 : 2;
@@ -348,6 +366,10 @@ async function main() {
   }
   if (parsed.command === 'doctor') return doctor(parsed.flags);
   if (parsed.command === 'setup') return runSetup({ flags: parsed.flags, cliPath: fileURLToPath(import.meta.url) });
+  if (parsed.command === 'import') {
+    const files = parsed.flags.file ? [parsed.flags.file, ...parsed.positionals] : parsed.positionals;
+    return runImport({ flags: parsed.flags, file: files.length > 1 ? files : files[0] || '' });
+  }
   if (parsed.command === 'logout') return runLogout();
   if (parsed.command === 'team') return runTeam(parsed);
   if (parsed.command === '_signin') {

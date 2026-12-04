@@ -245,11 +245,7 @@ export async function runSignIn(env = process.env, { emailHint = '', limitMs = S
       res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(
         ok
-          ? page(
-              'You are signed in',
-              'Constella is set up on this computer. You can close this tab and return to your terminal.',
-              { success: true, email },
-            )
+          ? page(email ? `You are signed in as ${email}` : 'You are signed in', 'You can go back to your terminal.', { success: true, email })
           : page('Sign-in did not finish', text),
       );
     };

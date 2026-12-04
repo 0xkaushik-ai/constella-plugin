@@ -155,16 +155,17 @@ const BUILD_DOCS_LINE =
 function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {}) {
   const r = safeName(repo, 'owner/name');
   const to = safeName(saveTo, 'me');
+  const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     return [
-      `How to use: recall more with memory_recall(repo="${r}", scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". Update one with replaces=<id>.`,
+      `How to use: recall more with memory_recall(repo="${r}", scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
       `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
       BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
-    `How to use: recall more with memory_recall(repo="${r}", query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). Update one with replaces=<id>.`,
+    `How to use: recall more with memory_recall(repo="${r}", query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). ${userMemRule}`,
     `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If the last handoff came from another tool, also pass replaces=<its id>.`,
     BUILD_DOCS_LINE,
   ].join('\n');
@@ -185,6 +186,8 @@ export function startBlock({
   teamName = '',
   firstSeenNotice = '',
   teamSkippedNotice = '',
+  linkNotice = '',
+  appendix = [],
   compact = false,
   now = Date.now(),
   cap = START_CAP,
@@ -193,14 +196,18 @@ export function startBlock({
   const header = `Constella memory (repo: ${safeName(repo, 'unknown')}, branch: ${safeName(branch, 'unknown')}${teamLabel})`;
   const notice = oneLine(firstSeenNotice);
   const skippedNotice = oneLine(teamSkippedNotice);
+  const linked = oneLine(linkNotice);
   const extra = compact ? compactLine(repo, branch) : '';
   const footer = howToUse(repo, branch, saveTo, { recallScope, teamBox });
+  const tail = Array.isArray(appendix) ? appendix : [];
   const fixed =
     header.length +
     1 +
     (notice ? notice.length + 1 : 0) +
     (skippedNotice ? skippedNotice.length + 1 : 0) +
+    (linked ? linked.length + 1 : 0) +
     (extra ? extra.length + 1 : 0) +
+    tail.reduce((n, line) => n + line.length + 1, 0) +
     footer.length +
     MORE_RESERVE;
   const fill = new Filler(cap - fixed);
@@ -237,13 +244,192 @@ export function startBlock({
   const out = [header];
   if (notice) out.push(notice);
   if (skippedNotice) out.push(skippedNotice);
+  if (linked) out.push(linked);
   if (extra) out.push(extra);
   out.push(...fill.lines);
   if (fill.dropped) {
     const scopeArg = teamBox ? `, scope="${safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`)}"` : '';
     out.push(`(${fill.dropped} more not shown here; memory_recall(repo="${safeName(repo, 'owner/name')}"${scopeArg}) lists them.)`);
   }
+  out.push(...tail);
   out.push(footer);
+  return out.join('\n').slice(0, cap);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Other repos. Each repo has its own memory box, read fresh from its own .constella.json by the caller:
+// personal ("me"), or one team. The text always gives each repo's OWN load call and save target, so the AI
+// never carries one repo's box over to another.
+
+const LIST_CAP_NO_REPO = 3200;
+const LIST_CAP_SIBLINGS = 1500;
+const SUMMARY_SHOWN = 140;
+
+/** "team Acme" or "personal". `box` is { shared, team, teamName }. */
+export function boxLabel(box) {
+  if (!box || !box.shared) return 'personal';
+  return `team ${safeName(box.teamName || box.team, box.team)}`;
+}
+
+/** The call that loads a repo's handoff and standing rules: memory_recall(repo=..., [scope=...,] mode="start"). */
+export function loadCall(repo, box) {
+  const scope = box && box.shared ? `, scope="${safeName(box.recallScope, 'me')}"` : '';
+  return `memory_recall(repo="${safeName(repo, 'owner/name')}"${scope}, mode="start")`;
+}
+
+/** Where saves about a repo go: its .constella.json save target for a team repo, else "me". */
+function saveTarget(box) {
+  return box && box.shared ? safeName(box.saveTo || box.team, 'me') : 'me';
+}
+
+/**
+ * Two lines for one repo: what it is (box, folder, description from its own files), then how to load it
+ * (and, when `withSave`, where its saves go). `row` is { repo, dir, box, profile }.
+ */
+export function repoLines(row, { withSave = true } = {}) {
+  const p = (row && row.profile) || {};
+  const stack = Array.isArray(p.stack) ? p.stack.slice(0, 3).map((x) => oneLine(x)).join(', ') : '';
+  const areas = Array.isArray(p.areas) && p.areas.length ? `parts: ${p.areas.slice(0, 6).map((x) => oneLine(x)).join(', ')}` : '';
+  const about = [clip(p.summary, SUMMARY_SHOWN), stack, areas].filter(Boolean).join(' · ');
+  const head = `- ${safeName(row.repo, 'unknown')} (${boxLabel(row.box)}; folder ${oneLine(row.dir)})${about ? `: ${about}` : ''}`;
+  const how = `  load: ${loadCall(row.repo, row.box)}${withSave ? ` · save: to="${saveTarget(row.box)}"` : ''}`;
+  return [head, how];
+}
+
+/** Lines for a list of repos under `heading`, kept under `cap` characters; '' lines when there are none. */
+function repoSection(heading, rows, cap, opts) {
+  const fill = new Filler(cap - heading.length - 1 - MORE_RESERVE);
+  for (const row of rows) fill.add(repoLines(row, opts));
+  if (!fill.lines.length) return [];
+  const out = [heading, ...fill.lines];
+  if (fill.dropped) out.push(`(${fill.dropped} more repos not listed.)`);
+  return out;
+}
+
+/**
+ * Inside a team repo: the other repos of the SAME team on this machine. Never repos of another team and never
+ * personal ones, so a team session does not pick up memory it should not carry. [] when there are none.
+ */
+export function siblingSection(rows, { cap = LIST_CAP_SIBLINGS } = {}) {
+  return repoSection(
+    'Other repos of this team on this machine (same team box; each keeps its own repo name; load one before working in it):',
+    rows,
+    cap,
+    { withSave: false },
+  );
+}
+
+/** The note shown when this repo is linked to a team in another folder of this machine, but not in this one. */
+export function linkElsewhereNotice(repo, box, dir) {
+  return `Note: ${safeName(repo, 'this repo')} is linked to ${boxLabel(box)} in another folder (${oneLine(dir)}) but not in this one, so only personal memory loads here. To use the team's memory here too, commit that folder's .constella.json (or run "constella team link" here).`;
+}
+
+/**
+ * The session-start block when the session is not inside a git repo (a home folder, a folder of repos, a
+ * notes folder). Shows the handoff, rules and notes from a `mode="start"` recall, then the repos on this
+ * machine with each one's own load call and save target.
+ */
+export function noRepoStartBlock({
+  folder,
+  sources,
+  rows = [],
+  box = null,
+  compact = false,
+  now = Date.now(),
+  cap = START_CAP,
+}) {
+  const teamLabel = box && box.shared ? `, ${boxLabel(box)}` : '';
+  const header = `Constella memory (no git repo here: ${safeName(folder, 'this folder')}${teamLabel})`;
+  const list = repoSection(
+    'Repos on this machine. Each has its own memory box: when you work in one, use ITS load call and ITS save target, never another repo\'s. The descriptions come from each repo\'s own files:',
+    rows,
+    LIST_CAP_NO_REPO,
+    { withSave: true },
+  );
+  if (!list.length) list.push('No repos seen on this machine yet. When the user names one, open it (cd) or ask for its owner/name, then load it with memory_recall(repo="owner/name", mode="start").');
+  const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
+  const footer = [
+    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(repo=..., query="...") and that repo's scope. Save a decision about a repo with places=[{"repo": "<repo>", "path": "..."}] and THAT repo's save target. Memories not about one repo go to to="me". ${userMemRule}`,
+    'Before stopping or switching tools, save a handoff for each repo you changed: memory_add(kind="handoff", id="handoff:<repo with / turned into ->@<branch>", places=[{"repo": "<repo>"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").',
+    BUILD_DOCS_LINE,
+  ].join('\n');
+  const extra = compact ? 'Context was just compacted. If a handoff for this work is not saved yet, save one now (see below).' : '';
+  const fixed =
+    header.length + 1 + (extra ? extra.length + 1 : 0) + list.reduce((n, l) => n + l.length + 1, 0) + footer.length + MORE_RESERVE;
+  const fill = new Filler(cap - fixed);
+  const items = cleanSources(sources);
+  const handoff = items.find((s) => s.tier === 'handoff');
+  const rules = items.filter((s) => s.tier === 'rule');
+  const notes = items.filter((s) => s.tier !== 'rule' && s.tier !== 'handoff');
+  const showScope = Boolean(box && box.shared);
+  if (handoff) {
+    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    fill.add([`Last handoff (${about}): ${clipLines(handoff.text || handoff.title, HANDOFF_CUT)}`]);
+  }
+  for (const [heading, group] of [['Rules:', rules], ['Recent decisions and notes:', notes]]) {
+    let first = true;
+    for (const src of group) {
+      const who = whoSaved(src);
+      const line = `- ${scopeTag(src, showScope)}${titleAndText(src, ITEM_CUT)}   [${src.id}]${who ? ` (saved by ${who})` : ''}`;
+      if (fill.add(first ? [heading, line] : [line])) first = false;
+    }
+  }
+  const out = [header];
+  if (extra) out.push(extra);
+  out.push(...fill.lines);
+  if (fill.dropped) out.push(`(${fill.dropped} more not shown here; memory_recall(mode="start") lists them.)`);
+  out.push(...list, footer);
+  return out.join('\n').slice(0, cap);
+}
+
+/** The fallback when the start recall failed outside a repo: the local repo list still helps. */
+export function noRepoFallbackBlock({ folder, rows = [] }) {
+  const lines = [
+    `Constella memory is connected (no git repo here: ${safeName(folder, 'this folder')}), but the last handoff and rules were not loaded automatically. Call memory_recall(mode="start") to load them.`,
+  ];
+  lines.push(
+    ...repoSection('Repos on this machine (each has its own memory box; use ITS load call and ITS save target):', rows, LIST_CAP_NO_REPO, { withSave: true }),
+  );
+  lines.push(BUILD_DOCS_LINE);
+  return lines.join('\n');
+}
+
+export const CROSS_CAP = 3000;
+
+/**
+ * Before the first edit in a repo whose memory this session has not loaded yet (a session that started in
+ * another repo or outside git): that repo's handoff, rules and pinned notes, with ITS box and save target.
+ */
+export function crossRepoBlock({ repo, box, files, sources, now = Date.now(), cap = CROSS_CAP }) {
+  const r = safeName(repo, 'unknown');
+  const scope = box && box.shared ? ` and searches about it use scope="${safeName(box.recallScope, 'me')}"` : '';
+  const header = `Constella memory for ${r} (${boxLabel(box)}), loaded before the first edit in this repo in this session. Saves about ${r} go to to="${saveTarget(box)}"${scope}; never use another repo's box for it.`;
+  const fill = new Filler(cap - header.length - 1 - MORE_RESERVE);
+  const items = cleanSources(sources);
+  const handoff = items.find((s) => s.tier === 'handoff');
+  const rules = items.filter((s) => s.tier === 'rule');
+  const rank = (s) => NOTE_ORDER.indexOf(s.tier) + 1 || NOTE_ORDER.length + 1;
+  const notes = items
+    .filter((s) => s.tier !== 'rule' && s.tier !== 'handoff')
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i)
+    .map(({ s }) => s);
+  if (handoff) {
+    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    fill.add([`Last handoff (${about}): ${clipLines(handoff.text || handoff.title, 500)}`]);
+  }
+  const where = files.length === 1 ? `${files[0]} and this repo` : 'these files and this repo';
+  for (const [heading, group] of [['Rules:', rules], [`Pinned to ${where}:`, notes]]) {
+    let first = true;
+    for (const src of group) {
+      const who = whoSaved(src);
+      const line = `- ${titleAndText(src, ITEM_CUT)}   [${src.id}]${who ? ` (saved by ${who})` : ''}`;
+      if (fill.add(first ? [heading, line] : [line])) first = false;
+    }
+  }
+  if (!items.length) fill.add(['Nothing saved for this repo yet.']);
+  const out = [header, ...fill.lines];
+  if (fill.dropped) out.push(`(${fill.dropped} more: ${loadCall(repo, box)}.)`);
   return out.join('\n').slice(0, cap);
 }
 
@@ -262,17 +448,18 @@ export function fallbackBlock({
   const lines = [
     `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}${teamLabel}), but its saved rules, decisions and last handoff were not loaded automatically.`,
   ];
+  const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     const to = safeName(saveTo || teamBox, teamBox);
     lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch]) to load them.`);
     lines.push(
-      `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").`,
+      `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me"). ${userMemRule}`,
     );
   } else {
     lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch]) to load them.`);
     lines.push(
-      `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files").`,
+      `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files"). ${userMemRule}`,
     );
   }
   lines.push(BUILD_DOCS_LINE);

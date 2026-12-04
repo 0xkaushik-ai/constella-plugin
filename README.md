@@ -19,6 +19,7 @@ The repo is `Beemo-AI/constella-plugin` on GitHub. You can install from there, o
 | `skills/memory` | Tells the AI when to read memory, what to save, and how to hand off. |
 | `skills/init` | `/constella:init`: checks the setup (in Codex it walks you through it), then seeds memory from the repo's docs. You pick what is kept. |
 | `skills/handoff` | `/constella:handoff`: saves a handoff now. |
+| `skills/team` | `/constella:team`: creates teams, invites teammates, joins teams, and links repos (`.constella.json`). |
 | `scripts/constella.mjs` | A tiny command line tool: `setup` (one-step install), `doctor`, and memory commands for shells and cloud agents. |
 | `scripts/mcp-headers.mjs` | Hands the saved key to Claude Code's MCP connection, so there is no second sign-in. |
 | `AGENTS.snippet.md` | The same rules as a block to paste into `AGENTS.md`, for tools without skills. |
@@ -50,10 +51,21 @@ What it does:
 3. **Sets up every AI tool it finds:** the plugin in Claude Code, the plugin and the server entry in Codex, the server entry in Cursor, and the v2 plugin in OpenCode.
 4. **Tells you what only you can do.** For Codex that is trusting the hooks (`/hooks`).
 
+**Two looks, same work.** Run it yourself in a terminal and it is a short guided flow: pick which agents to connect, sign in in your browser, watch each one connect, and (when your Constella server can read files) optionally load existing files. Run by an AI agent, in CI, with `--plain`, or on Node older than 20.12, it prints plain `ok` / `FAIL` lines with the same exit codes as before (0 done, 1 something failed, 3 still waiting for the sign-in).
+
+**Start with existing files.** Setup can load one or more text files (`.md`, `.mdx`, `.txt` — separate multiple paths with commas): they go into your Constella Library and are read into memories your coding agents can recall. Files leave this computer, and setup says so before anything is sent. Files that look like secrets (`.env`, keys) are refused. Later, or for more files:
+
+```sh
+npx -y github:Beemo-AI/constella-plugin import ./docs/decisions.md ./CLAUDE.md
+```
+
+A file inside a git repo is pinned to that repo. Importing the same file again updates its memories: new ones are added, ones no longer in the file are removed, and anything an agent or you changed since is left alone.
+
 It is safe to run again: it repairs and updates. Good to know:
 
 - No browser on this machine (SSH, a cloud box)? Make a key in the Constella app (**Settings > Developer**) and run `CONSTELLA_API_KEY=csk_... npx -y github:Beemo-AI/constella-plugin setup`.
 - `--only claude,codex` sets up just those tools. `--no-open` prints the sign-in link instead of opening it.
+- `--file <path>` brings that file in during setup (no question asked). `--join <invite>` joins a team. `--wait <seconds>` caps the wait for the sign-in (guided: 600, plain: 100).
 - `npx -y github:Beemo-AI/constella-plugin logout` forgets the saved key. `doctor` checks the setup.
 - Codex keeps the key inside `~/.codex/config.toml` and Cursor inside `~/.cursor/mcp.json` (both are files only you can read). Claude Code's settings never hold it.
 - **Claude Code updates the plugin by itself.** Setup turns on auto-update for the `constella` marketplace (`"autoUpdate": true` in `~/.claude/settings.json`). A few minutes into a session Claude Code fetches the newest version; it loads in your next session, or now with `/reload-plugins`. To turn it off, set that value to `false`; setup keeps your choice.

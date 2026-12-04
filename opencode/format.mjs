@@ -123,6 +123,8 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     '- Call `constella_recall` whenever the user asks about past work, people, clients, roles, decisions, or preferences not shown below.',
     '- Call `constella_fetch` with an item `id` to read the full text of any compact index entry below.',
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
+    '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
+    '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     BUILD_DOCS_GUIDANCE,
   ];
   if (recallMode === 'every_turn') {
@@ -215,6 +217,8 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     '- Call `constella_recall` at the start of work or whenever past context, rules, people, or decisions may help.',
     '- Call `constella_fetch` with an item `id` to read the full body of a recalled memory.',
     '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs (`scope="me"` for personal, `scope="workspace"` only when shared with the team).',
+    '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
+    '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     BUILD_DOCS_GUIDANCE,
     '</constella-memory>',
   ].join('\n');
