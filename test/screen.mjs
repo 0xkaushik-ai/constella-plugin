@@ -195,6 +195,10 @@ export function sandbox({ tools = [], cursor = false } = {}) {
   for (const tool of tools) {
     const script = `#!/bin/sh
 echo "${tool} $*" >> "${log}"
+if [ "${tool}" = "codex" ] && [ "$1" != "--version" ] && [ -n "$CODEX_HOME" ] && [ ! -d "$CODEX_HOME" ]; then
+  echo "WARNING: proceeding, even though we could not create PATH aliases: CODEX_HOME points to \\"$CODEX_HOME\\", but that path does not exist" >&2
+  echo "Error: failed to resolve CODEX_HOME" >&2; exit 1
+fi
 if [ "${tool}" = "codex" ] && [ "$1" = "mcp" ] && [ "$2" = "list" ]; then echo "constella   http://x/mcp   -   enabled   Bearer token"; exit 0; fi
 if [ "${tool}" = "claude" ] && [ "$1" = "mcp" ] && [ "$2" = "get" ]; then echo "No MCP server found"; exit 1; fi
 exit 0

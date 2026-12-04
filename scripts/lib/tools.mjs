@@ -245,6 +245,16 @@ function codexBlock(mcp, key) {
 export async function setUpCodex({ env = process.env, mcp, key, source = MARKETPLACE_SOURCE } = {}) {
   if (!(await found('codex', env))) return { state: 'skip', text: 'not found on this computer' };
 
+  // Codex makes ~/.codex by itself, but when CODEX_HOME names a folder that does not exist yet it stops every
+  // command except --version ("failed to resolve CODEX_HOME"). Make that folder, as Codex does for its default.
+  if (env.CODEX_HOME) {
+    try {
+      fs.mkdirSync(env.CODEX_HOME, { recursive: true });
+    } catch {
+      /* Codex then says why below */
+    }
+  }
+
   const added = await run('codex', ['plugin', 'marketplace', 'add', source], { env });
   if (added.code !== 0) return { state: 'FAIL', text: `could not add the plugin marketplace: ${lastLine(added.out)}` };
   await run('codex', ['plugin', 'marketplace', 'upgrade', 'constella'], { env });

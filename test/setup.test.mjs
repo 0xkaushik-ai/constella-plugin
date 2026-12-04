@@ -71,6 +71,10 @@ function sandbox({ tools = [], codexListFails = false } = {}) {
     // Each fake logs its arguments, one call per line, and answers like the real tool where setup looks.
     const script = `#!/bin/sh
 echo "${tool} $*" >> "${log}"
+if [ "${tool}" = "codex" ] && [ "$1" != "--version" ] && [ -n "$CODEX_HOME" ] && [ ! -d "$CODEX_HOME" ]; then
+  echo "WARNING: proceeding, even though we could not create PATH aliases: CODEX_HOME points to \\"$CODEX_HOME\\", but that path does not exist" >&2
+  echo "Error: failed to resolve CODEX_HOME" >&2; exit 1
+fi
 if [ "${tool}" = "codex" ] && [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
   ${codexListFails ? 'echo "config error" >&2; exit 1' : 'echo "constella   http://x/mcp   -   enabled   Bearer token"; exit 0'}
 fi
@@ -301,6 +305,22 @@ describe('constella setup', () => {
       assert.equal(toml.match(/\[mcp_servers\.constella\]/g).length, 1);
       assert.ok(toml.includes(`url = "${constella.url}/mcp"`));
       assert.ok(toml.includes(`http_headers = { Authorization = "Bearer ${FAKE_KEY}", "X-Constella-Client" = "codex", "X-Constella-Tools" = "catalog" }`));
+    } finally {
+      await constella.close();
+      removeDir(box.dir);
+    }
+  });
+
+  test('a CODEX_HOME folder that does not exist yet is made, so Codex can start', async () => {
+    // Real Codex stops every command but --version when CODEX_HOME names a missing folder; the fake does too.
+    const box = sandbox({ tools: ['codex'] });
+    const constella = await fakeConstella();
+    try {
+      assert.equal(fs.existsSync(box.codexHome), false);
+      const res = await run(CLI, ['setup', '--only', 'codex'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      assert.equal(res.code, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /^ok\s+codex\s+plugin installed; the memory tools use your saved key/m);
+      assert.ok(fs.existsSync(path.join(box.codexHome, 'config.toml')));
     } finally {
       await constella.close();
       removeDir(box.dir);
