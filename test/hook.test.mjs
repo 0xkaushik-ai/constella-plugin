@@ -96,7 +96,7 @@ describe('start (SessionStart)', () => {
       assert.equal(req.headers.authorization, `Bearer ${FAKE_KEY}`);
       assert.equal(req.headers['x-constella-client'], 'claude-code');
       assert.equal(req.headers['content-type'], 'application/json');
-      assert.deepEqual(req.body, { arguments: { repo: 'acme/widget', limit: 12, scope: 'me' } });
+      assert.deepEqual(req.body, { arguments: { repo: 'acme/widget', limit: 50, scope: 'me' } });
     } finally {
       await api.close();
     }
@@ -182,16 +182,21 @@ describe('start (SessionStart)', () => {
     }
   });
 
-  test('outside git: uses the folder name, still exits 0', async () => {
+  test('outside git: no made-up repo name, a mode="start" recall, still exits 0', async () => {
     const loose = path.join(tempDir(), 'Scratch-Folder');
     cleanup.push(path.dirname(loose));
     fs.mkdirSync(loose);
+    const home = tempDir('constella-home-');
+    cleanup.push(home);
     const api = await fakeApi(() => recallAnswer([]));
     try {
-      const res = await runHook('start', { ...ccInput('SessionStart', { source: 'startup' }), cwd: loose }, envFor(api.url));
+      const res = await runHook('start', { ...ccInput('SessionStart', { source: 'startup' }), cwd: loose }, envFor(api.url, { extra: { CONSTELLA_HOME: home } }));
       assertQuiet(res);
-      assert.equal(api.requests[0].body.arguments.repo, 'scratch-folder');
-      assert.ok(contextOf(res.stdout).includes('No saved handoff, rules or decisions for this repo yet.'));
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me' });
+      const text = contextOf(res.stdout);
+      assert.ok(text.startsWith('Constella memory (no git repo here: Scratch-Folder)'));
+      assert.ok(!text.includes('scratch-folder'));
+      assert.ok(text.includes('No repos seen on this machine yet.'));
     } finally {
       await api.close();
     }
@@ -219,12 +224,15 @@ describe('file (PreToolUse)', () => {
   ];
 
   test('asks once per folder per session and prints only unseen file items', async () => {
-    const api = await fakeApi(() => recallAnswer(fileSources));
+    // The session started in this repo (an empty start), so edits here only bring file-pinned items.
+    const api = await fakeApi((req) => (req.body.arguments.files ? recallAnswer(fileSources) : recallAnswer([])));
     const data = tempDir('constella-data-');
     cleanup.push(data);
     try {
       const env = envFor(api.url, { data });
       const base = ccInput('PreToolUse');
+      await runHook('start', { ...base, hook_event_name: 'SessionStart', source: 'startup' }, env);
+      api.requests.length = 0;
       const edit = (file) => ({ ...base, tool_name: 'Edit', tool_input: { file_path: path.join(repo.dir, file), old_string: 'a', new_string: 'b' }, tool_use_id: 't' });
 
       const first = await runHook('file', edit('src/api/users.ts'), env);

@@ -1,0 +1,427 @@
+// The repo list (~/.constella/repos.json), "the box follows the repo", edits in another repo, and the save
+// guard. Hooks run end to end as child processes against a fake Constella API on 127.0.0.1.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, describe, test } from 'node:test';
+
+import { checkSave } from '../scripts/lib/guard.mjs';
+import { pickMode } from '../scripts/lib/input.mjs';
+import {
+  firstParagraph,
+  folderBox,
+  listRepos,
+  loadRepos,
+  originOf,
+  readProfile,
+  recordRepo,
+  repoTeams,
+  scanChildren,
+} from '../scripts/lib/repos.mjs';
+import { FAKE_KEY, cleanEnv, contextOf, fakeApi, recallAnswer, removeDir, runHook, tempDir } from './helpers.mjs';
+
+const cleanup = [];
+after(() => cleanup.forEach(removeDir));
+
+const TEAM_A = 'team:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const TEAM_B = 'team:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+/** A git repo at `parent/name` with one commit, `remote` as origin, and `.constella.json` when `team` is given. */
+function gitRepo(parent, name, { remote, team, teamName, files = {} } = {}) {
+  const dir = path.join(parent, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore', env: cleanEnv() });
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init');
+  if (remote) git('remote', 'add', 'origin', remote);
+  if (team) fs.writeFileSync(path.join(dir, '.constella.json'), JSON.stringify({ team, ...(teamName ? { team_name: teamName } : {}) }));
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), body);
+  }
+  return dir;
+}
+
+/** A fresh CONSTELLA_HOME (where repos.json lives) and plugin data folder, plus the fake API and a key. */
+function freshEnv(api = 'http://127.0.0.1:9', extra = {}) {
+  const home = tempDir('constella-home-');
+  const data = tempDir('constella-data-');
+  cleanup.push(home, data);
+  return cleanEnv({
+    CONSTELLA_HOME: home,
+    CLAUDE_PLUGIN_DATA: data,
+    CLAUDE_PLUGIN_OPTION_API_KEY: FAKE_KEY,
+    CONSTELLA_API_URL: api,
+    ...extra,
+  });
+}
+
+let sessionCounter = 0;
+function session(cwd, event, extra = {}) {
+  sessionCounter += 1;
+  return { session_id: `repos-${process.pid}-${sessionCounter}`, cwd, hook_event_name: event, ...extra };
+}
+
+/** One folder of repos, the way a developer keeps them: a team backend, a team web app, an other-team repo, a personal one. */
+function workspace() {
+  const parent = tempDir('constella-ws-');
+  cleanup.push(parent);
+  const backend = gitRepo(parent, 'backend', {
+    remote: 'git@github.com:Acme/Backend.git',
+    team: TEAM_A,
+    teamName: 'Acme',
+    files: { 'pyproject.toml': '[project]\nname = "backend"\ndescription = "Acme API server."\ndependencies = ["fastapi"]\n', 'core/auth/x.py': '', 'products/billing/y.py': '' },
+  });
+  const web = gitRepo(parent, 'web', {
+    remote: 'https://github.com/acme/web.git',
+    team: TEAM_A,
+    teamName: 'Acme',
+    files: { 'package.json': JSON.stringify({ description: 'Acme web app.', dependencies: { react: '1' } }) },
+  });
+  const client = gitRepo(parent, 'client-site', { remote: 'git@github.com:client/site.git', team: TEAM_B, teamName: 'Client' });
+  const personal = gitRepo(parent, 'my-site', {
+    remote: 'git@github.com:me/my-site.git',
+    files: { 'README.md': '# My site\n\n[![badge](x)](y)\n\nMy personal blog. Nothing to do with work.\n' },
+  });
+  fs.mkdirSync(path.join(parent, 'not-a-repo'));
+  return { parent, backend, web, client, personal };
+}
+
+describe('repo profile and list (local only)', () => {
+  test('firstParagraph skips headings, badges, lists and code', () => {
+    const md = '# Title\n\n[![b](x)](y)\n<p>html</p>\n\n```sh\nnpm i\n```\n\n- a list\n\nThe real **first** line\ncontinues [here](http://x).\n\nNext para.';
+    assert.equal(firstParagraph(md), 'The real first line continues here.');
+  });
+
+  test('readProfile: manifest description, stack, and parts one level into products/', () => {
+    const ws = workspace();
+    const p = readProfile(ws.backend);
+    assert.equal(p.summary, 'Acme API server.');
+    assert.deepEqual(p.stack, ['Python', 'FastAPI']);
+    assert.ok(p.areas.includes('core/auth') && p.areas.includes('products/billing'), p.areas.join(','));
+    assert.equal(readProfile(ws.personal).summary, 'My personal blog. Nothing to do with work.');
+    assert.deepEqual(readProfile(ws.web).stack, ['JavaScript/TypeScript', 'React']);
+  });
+
+  test('recordRepo keeps the cached profile until the repo files change, and never stores a box', () => {
+    const ws = workspace();
+    const env = freshEnv();
+    const first = recordRepo(env, { top: ws.backend, repo: 'acme/backend' });
+    assert.equal(first.profile.summary, 'Acme API server.');
+    // Tamper with the cache: an unchanged fingerprint means the profile is not read again.
+    const file = path.join(env.CONSTELLA_HOME, 'repos.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    saved.repos['acme/backend'].profile.summary = 'cached';
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.equal(recordRepo(env, { top: ws.backend, repo: 'acme/backend' }).profile.summary, 'cached');
+    // A new top folder changes the fingerprint: read again.
+    fs.mkdirSync(path.join(ws.backend, 'deploy'));
+    assert.equal(recordRepo(env, { top: ws.backend, repo: 'acme/backend' }).profile.summary, 'Acme API server.');
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(!raw.includes('team:'), 'no box is ever stored in repos.json');
+  });
+
+  test('scanChildren finds the repos one level down and reads origin without running git', () => {
+    const ws = workspace();
+    const found = scanChildren(ws.parent).map((f) => f.repo).sort();
+    assert.deepEqual(found, ['acme/backend', 'acme/web', 'client/site', 'me/my-site']);
+    assert.equal(originOf(ws.web), 'https://github.com/acme/web.git');
+    assert.deepEqual(scanChildren(path.join(ws.parent, 'not-a-repo')), []);
+  });
+
+  test('a worktree folder (.git is a file) still gives the origin', () => {
+    const ws = workspace();
+    const wt = path.join(ws.parent, 'backend-lane');
+    execFileSync('git', ['-C', ws.backend, 'worktree', 'add', '-q', '--detach', wt], { stdio: 'ignore', env: cleanEnv() });
+    assert.ok(fs.statSync(path.join(wt, '.git')).isFile());
+    assert.equal(originOf(wt), 'git@github.com:Acme/Backend.git');
+  });
+
+  test('the box is read fresh: unlinking a repo makes it personal at once', () => {
+    const ws = workspace();
+    const env = freshEnv();
+    assert.equal(folderBox(env, ws.web).team, TEAM_A);
+    fs.unlinkSync(path.join(ws.web, '.constella.json'));
+    const box = folderBox(env, ws.web);
+    assert.equal(box.shared, false);
+    assert.equal(box.recallScope, 'me');
+  });
+
+  test('a team this account was just refused by counts as no team', () => {
+    const ws = workspace();
+    const env = freshEnv();
+    fs.writeFileSync(path.join(env.CONSTELLA_HOME, 'team-access-denied.json'), JSON.stringify({ [TEAM_B]: Date.now() + 3600e3 }));
+    assert.equal(folderBox(env, ws.client).shared, false);
+  });
+
+  test('repoTeams: a repo with one linked folder and one unlinked clone is still that team', () => {
+    const ws = workspace();
+    const env = freshEnv();
+    const clone = gitRepo(ws.parent, 'backend-clone', { remote: 'git@github.com:Acme/Backend.git' });
+    recordRepo(env, { top: ws.backend, repo: 'acme/backend' });
+    recordRepo(env, { top: clone, repo: 'acme/backend' });
+    const { known, teams } = repoTeams(env, 'acme/backend');
+    assert.equal(known, true);
+    assert.deepEqual([...teams], [TEAM_A]);
+    assert.deepEqual(repoTeams(env, 'nobody/never-seen'), { known: false, teams: new Set() });
+  });
+
+  test('listRepos drops folders that no longer exist', () => {
+    const ws = workspace();
+    const env = freshEnv();
+    recordRepo(env, { top: ws.personal, repo: 'me/my-site' });
+    fs.rmSync(ws.personal, { recursive: true, force: true });
+    assert.deepEqual(listRepos(env), []);
+  });
+});
+
+describe('save guard (memory_add)', () => {
+  function guardEnv() {
+    const ws = workspace();
+    const env = freshEnv();
+    for (const [top, repo] of [[ws.backend, 'acme/backend'], [ws.web, 'acme/web'], [ws.client, 'client/site'], [ws.personal, 'me/my-site']]) {
+      recordRepo(env, { top, repo });
+    }
+    return { ws, env };
+  }
+
+  test('a team save pinned to a personal repo is refused', () => {
+    const { env } = guardEnv();
+    const v = checkSave(env, { to: TEAM_A, kind: 'decision', text: 'x', places: [{ repo: 'me/my-site', path: 'src/' }] });
+    assert.equal(v.deny, true);
+    assert.equal(v.repo, 'me/my-site');
+    assert.match(v.reason, /personal repo/);
+    assert.match(v.reason, /to="me"/);
+    // A bare "team" (the default team) is refused just the same.
+    assert.equal(checkSave(env, { to: 'team', places: [{ repo: 'me/my-site' }] }).deny, true);
+  });
+
+  test('a team save pinned to another team\'s repo is refused and names the right box', () => {
+    const { env } = guardEnv();
+    const v = checkSave(env, { to: TEAM_A, places: [{ repo: 'client/site' }] });
+    assert.equal(v.deny, true);
+    assert.ok(v.reason.includes(`to="${TEAM_B}"`), v.reason);
+  });
+
+  test('allowed: the repo\'s own team, the bare 32-hex id, personal saves, no repo, and repos never seen here', () => {
+    const { env } = guardEnv();
+    assert.equal(checkSave(env, { to: TEAM_A, places: [{ repo: 'acme/backend' }, { repo: 'acme/web', path: 'src/' }] }).deny, false);
+    assert.equal(checkSave(env, { to: TEAM_A.slice(5), places: [{ repo: 'acme/backend' }] }).deny, false);
+    assert.equal(checkSave(env, { to: 'me', places: [{ repo: 'acme/backend' }] }).deny, false);
+    assert.equal(checkSave(env, { places: [{ repo: 'me/my-site' }] }).deny, false);
+    assert.equal(checkSave(env, { to: TEAM_A }).deny, false);
+    assert.equal(checkSave(env, { to: TEAM_A, places: [{ kind: 'role', key: 'cto' }] }).deny, false);
+    assert.equal(checkSave(env, { to: TEAM_A, places: [{ repo: 'someone/elsewhere' }] }).deny, false);
+    assert.equal(checkSave(env, null).deny, false);
+  });
+
+  test('the hook prints a deny decision for a refused save and nothing for an allowed one', async () => {
+    const { ws, env } = guardEnv();
+    const toolName = 'mcp__plugin_constella_constella__memory_add';
+    assert.equal(pickMode([], { hook_event_name: 'PreToolUse', tool_name: toolName }), 'save');
+    assert.equal(pickMode([], { hook_event_name: 'PreToolUse', tool_name: 'Edit' }), 'file');
+
+    const bad = await runHook('save', session(ws.personal, 'PreToolUse', { tool_name: toolName, tool_input: { to: TEAM_A, text: 'x', places: [{ repo: 'me/my-site' }] } }), env);
+    assert.equal(bad.code, 0);
+    assert.equal(bad.stderr, '');
+    const out = JSON.parse(bad.stdout).hookSpecificOutput;
+    assert.equal(out.hookEventName, 'PreToolUse');
+    assert.equal(out.permissionDecision, 'deny');
+    assert.match(out.permissionDecisionReason, /team link/);
+
+    const good = await runHook('save', session(ws.backend, 'PreToolUse', { tool_name: toolName, tool_input: { to: TEAM_A, text: 'x', places: [{ repo: 'acme/backend' }] } }), env);
+    assert.equal(good.code, 0);
+    assert.equal(good.stdout, '');
+  });
+
+  test('the Claude Code hook config sends Constella memory_add calls to the guard', () => {
+    const hooks = JSON.parse(fs.readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+    const entry = hooks.find((h) => h.hooks.some((x) => x.command.endsWith(' save')));
+    assert.ok(entry, 'a save hook exists');
+    const re = new RegExp(`^(?:${entry.matcher})$`);
+    for (const name of ['mcp__plugin_constella_constella__memory_add', 'mcp__constella__memory_add', 'mcp__claude_ai_Constella__memory_add', 'mcp__constella-canvas__memory_add']) {
+      assert.ok(re.test(name), name);
+    }
+    assert.ok(!re.test('mcp__plugin_constella_constella__memory_recall'));
+    assert.ok(!re.test('Edit'));
+  });
+});
+
+describe('session start with other repos', () => {
+  test('outside git: lists the repos in this folder, each with its OWN load call and save target', async () => {
+    const ws = workspace();
+    const api = await fakeApi(() => recallAnswer([{ id: 'r1', tier: 'rule', text: 'Plain words in replies.' }]));
+    try {
+      const env = freshEnv(api.url);
+      const res = await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+      assert.equal(res.code, 0);
+      assert.equal(res.stderr, '');
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me' });
+      const text = contextOf(res.stdout);
+      assert.ok(text.startsWith(`Constella memory (no git repo here: ${path.basename(ws.parent)})`));
+      assert.ok(text.includes('[r1]'));
+      // Team repo: its own scope and save target.
+      assert.ok(text.includes(`- acme/backend (team Acme; folder ${ws.backend}): Acme API server.`), text);
+      assert.ok(text.includes(`load: memory_recall(repo="acme/backend", scope="me+${TEAM_A}", mode="start") · save: to="${TEAM_A}"`));
+      // The other team's repo: its own box, not team A's.
+      assert.ok(text.includes(`load: memory_recall(repo="client/site", scope="me+${TEAM_B}", mode="start") · save: to="${TEAM_B}"`));
+      // Personal repo: no scope, saves to me.
+      assert.ok(text.includes('load: memory_recall(repo="me/my-site", mode="start") · save: to="me"'));
+      assert.ok(text.length <= 10000);
+      // The scan was recorded for next time, without any box.
+      assert.deepEqual(Object.keys(loadRepos(env).repos).sort(), ['acme/backend', 'acme/web', 'client/site', 'me/my-site']);
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('outside git with no key: the local repo list still shows', async () => {
+    const ws = workspace();
+    const env = freshEnv('http://127.0.0.1:9', { CLAUDE_PLUGIN_OPTION_API_KEY: undefined });
+    delete env.CLAUDE_PLUGIN_OPTION_API_KEY;
+    const res = await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+    const text = contextOf(res.stdout);
+    assert.ok(text.includes('were not loaded automatically'));
+    assert.ok(text.includes('load: memory_recall(repo="me/my-site", mode="start") · save: to="me"'));
+  });
+
+  test('inside a team repo: only repos of the SAME team are listed', async () => {
+    const ws = workspace();
+    const api = await fakeApi(() => recallAnswer([]));
+    try {
+      const env = freshEnv(api.url);
+      // This machine has seen all four.
+      await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+      const res = await runHook('start', session(ws.backend, 'SessionStart', { source: 'startup' }), env);
+      const text = contextOf(res.stdout);
+      assert.ok(text.includes('Other repos of this team on this machine'), text);
+      assert.ok(text.includes('acme/web (team Acme'));
+      assert.ok(!text.includes('client/site'), 'another team\'s repo never shows');
+      assert.ok(!text.includes('me/my-site'), 'a personal repo never shows');
+      assert.ok(!text.includes('acme/backend (team'), 'not itself');
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('inside a personal repo: no other repos at all', async () => {
+    const ws = workspace();
+    const api = await fakeApi(() => recallAnswer([]));
+    try {
+      const env = freshEnv(api.url);
+      await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+      const res = await runHook('start', session(ws.personal, 'SessionStart', { source: 'startup' }), env);
+      const text = contextOf(res.stdout);
+      assert.ok(text.startsWith('Constella memory (repo: me/my-site'));
+      assert.ok(!text.includes('acme/'), 'no work repo names in a personal session');
+      assert.ok(!text.includes('client/'));
+      assert.ok(!text.includes('team:'));
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', limit: 50, scope: 'me' });
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('an unlinked clone of a team repo says the team is linked in another folder, and stays personal', async () => {
+    const ws = workspace();
+    const clone = gitRepo(ws.parent, 'backend-clone', { remote: 'git@github.com:Acme/Backend.git' });
+    const api = await fakeApi(() => recallAnswer([]));
+    try {
+      const env = freshEnv(api.url);
+      await runHook('start', session(ws.backend, 'SessionStart', { source: 'startup' }), env);
+      const res = await runHook('start', session(clone, 'SessionStart', { source: 'startup' }), env);
+      const text = contextOf(res.stdout);
+      assert.ok(text.includes(`acme/backend is linked to team Acme in another folder (${ws.backend})`), text);
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', limit: 50, scope: 'me' });
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe('editing a file in another repo', () => {
+  test('the first edit there brings that repo\'s rules with ITS box; later edits only file items', async () => {
+    const ws = workspace();
+    const api = await fakeApi((req) => {
+      const a = req.body.arguments;
+      if (a.repo === 'acme/backend' && a.limit === 25) {
+        return recallAnswer([
+          { id: 'rb', tier: 'rule', text: 'Backend: migrations only through Alembic.' },
+          { id: 'hb', tier: 'handoff', text: 'Goal: billing. Next: tests.' },
+          { id: 'fb', tier: 'file', text: 'core/auth tokens refresh in one place.' },
+        ]);
+      }
+      if (a.repo === 'acme/backend') return recallAnswer([{ id: 'fb2', tier: 'file', text: 'products/billing uses Stripe.' }, { id: 'rb', tier: 'rule', text: 'again' }]);
+      return recallAnswer([]);
+    });
+    try {
+      const env = freshEnv(api.url);
+      const start = session(ws.personal, 'SessionStart', { source: 'startup' });
+      await runHook('start', start, env);
+      const edit = (file) => ({ ...start, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: file, old_string: 'a', new_string: 'b' } });
+
+      // Same repo as the session: the usual file call.
+      await runHook('file', edit(path.join(ws.personal, 'src', 'a.md')), env);
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me' });
+
+      // First edit in the team backend, from a session that started in a personal repo.
+      const first = await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'x.py')), env);
+      assert.equal(first.code, 0);
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}` });
+      const text = contextOf(first.stdout);
+      assert.ok(text.startsWith('Constella memory for acme/backend (team Acme)'), text);
+      assert.ok(text.includes(`Saves about acme/backend go to to="${TEAM_A}"`));
+      assert.ok(text.includes('[rb]') && text.includes('id hb') && text.includes('[fb]'));
+      assert.ok(text.length <= 3000);
+
+      // Same folder again: no call. Another folder: file items only, and nothing shown twice.
+      const calls = api.requests.length;
+      await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'y.py')), env);
+      assert.equal(api.requests.length, calls);
+      const second = await runHook('file', edit(path.join(ws.backend, 'products', 'billing', 'y.py')), env);
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
+      const text2 = contextOf(second.stdout);
+      assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('a session started outside git loads a repo on its first edit there', async () => {
+    const ws = workspace();
+    const api = await fakeApi(() => recallAnswer([{ id: 'rp', tier: 'rule', text: 'Personal site: no tracking scripts.' }]));
+    try {
+      const env = freshEnv(api.url);
+      const start = session(ws.parent, 'SessionStart', { source: 'startup' });
+      await runHook('start', start, env);
+      const res = await runHook('file', { ...start, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(ws.personal, 'new', 'page.md'), content: '' } }, env);
+      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me' });
+      const text = contextOf(res.stdout);
+      assert.ok(text.includes('Constella memory for me/my-site (personal)'));
+      assert.ok(text.includes('Saves about me/my-site go to to="me"'));
+    } finally {
+      await api.close();
+    }
+  });
+});
+
+describe('folder scan keeps the main folder first', () => {
+  test('a second clone found by a scan never becomes the shown folder or the profile source', async () => {
+    const { recordRepos } = await import('../scripts/lib/repos.mjs');
+    const parent = tempDir('constella-ws-');
+    cleanup.push(parent);
+    const main = gitRepo(parent, 'mobile', { remote: 'git@github.com:acme/mobile.git', files: { 'CLAUDE.md': '# CLAUDE.md\n\nThis file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.\n\nFlutter app for Acme.\n' } });
+    const lane = gitRepo(parent, 'mobile-fix', { remote: 'git@github.com:acme/mobile.git', files: { 'CLAUDE.md': 'Old notes about a simulator bug.\n' } });
+    const env = freshEnv();
+    recordRepos(env, scanChildren(parent));
+    recordRepos(env, scanChildren(parent));
+    const entry = loadRepos(env).repos['acme/mobile'];
+    assert.deepEqual(entry.dirs, [main, lane]);
+    assert.equal(entry.profile.summary, 'Flutter app for Acme.');
+    // A real visit to the side folder does move it first.
+    recordRepo(env, { top: lane, repo: 'acme/mobile' });
+    assert.equal(loadRepos(env).repos['acme/mobile'].dirs[0], lane);
+  });
+});

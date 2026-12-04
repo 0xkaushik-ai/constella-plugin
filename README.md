@@ -150,6 +150,8 @@ The hooks send only these to `api.constella.app`, over HTTPS:
 - the repo name (`owner/name` from the `origin` remote, with any login or token in the URL removed; or the folder name when there is no remote)
 - the paths of files the AI is about to edit, relative to the repo (`src/api/users.ts`)
 
+A session started outside any git repo sends no repo name at all. An edit in another repo sends that repo's name and the file's path inside it. The list of repos on this machine (below) never leaves it.
+
 The AI also sends the memories it chooses to save, with `memory_add`.
 
 `constella setup` also sends the email you use for Claude Code (read from `~/.claude.json`) to Constella's sign-in page, only to fill in the email box. Pass `--email ""` to leave it out.
@@ -162,7 +164,19 @@ Never sent: file contents, your prompts, the session transcript, the branch name
 - **On this machine:** small files in the plugin's data folder (`~/.claude/plugins/data/...` in Claude Code, Codex's plugin data folder in Codex, else your temp folder under `constella-agent-plugin`):
   - `sessions/<session id>.json`: which folders were already looked up, and which memory ids were already shown, in each session. Deleted after a week.
   - `debug.log`: only when `CONSTELLA_DEBUG=1`.
+- **On this machine, shared by every tool:** `~/.constella/repos.json`, the repos the hooks have seen: their folders, when last used, and a short description read from the repo's own files (the `description` in `package.json` / `pyproject.toml` / `Cargo.toml`, else the first plain paragraph of `CLAUDE.md`, `AGENTS.md` or `README.md`, plus folder names). Never `.env` files, keys or source code. It never stores which memory box a repo uses (see below). Delete it any time; it fills again as you work.
 - **The key:** in `~/.constella/credentials.json` (when `constella setup` saved it; mode 600), in Claude Code's secure store (when set with `/plugin configure`), or in your own environment variable. Setup also writes it into `~/.codex/config.toml` and `~/.cursor/mcp.json` when those tools are found.
+
+## Other repos, and which memory box each one uses
+
+Every repo has one memory box: personal, or the team named in its `.constella.json`. The hooks read that file fresh each time, so linking or unlinking a repo takes effect at once. **The box follows the repo:**
+
+- **A session started outside a repo** (your home folder, or a folder of repos such as `~/Code`) gets the repos on this machine, the ones right inside that folder first. Each one comes with its own load call and its own save target, so "work on my backend" finds the backend and its team box.
+- **A session in a team repo** sees the other repos of the same team only. Never another team's repos, never personal ones.
+- **A session in a personal repo** sees no other repos at all.
+- **The first edit in another repo** brings that repo's rules and pinned notes, read with that repo's box, and says where its saves go.
+- **A clone of a team repo without `.constella.json`** stays personal, and the session says that the repo is linked in another folder.
+- **The save guard** (Claude Code): a team save pinned to a repo that is personal on this machine, or linked to a different team, is refused before it is sent, and the AI is told to save it to `me` or ask you. The only way to share a repo's memory with a team is to link the repo (`constella team link`). It allows what it cannot judge: personal saves, saves with no repo, and repos this machine has never seen.
 
 ## Cloud agents
 
@@ -188,7 +202,7 @@ Handoff ids look like `handoff:acme-web-app@feat-login`: `handoff:` + repo (lowe
 - Claude Code, all hooks: add `"disableAllHooks": true` to your settings, or start one session with `claude --settings '{"disableAllHooks": true}'`. Claude Code cannot turn off one hook of a plugin by itself.
 - Codex: see [codex/README.md](codex/README.md#turn-the-hooks-off).
 
-The hooks never block the AI. On any problem (no key, no network, an error, too slow) the start hook prints a short reminder to call `memory_recall`, and the other hooks print nothing. The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
+The hooks never block the AI, with one exception: the save guard refuses a team save pinned to a personal repo (see above). On any problem (no key, no network, an error, too slow) the start hook prints a short reminder to call `memory_recall`, and the other hooks print nothing (the save guard then allows the save). The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
 
 ## Troubleshooting
 

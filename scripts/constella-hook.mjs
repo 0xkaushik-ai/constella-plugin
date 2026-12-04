@@ -1,19 +1,41 @@
 #!/usr/bin/env node
 // The one Constella hook, for Claude Code and Codex.
 //   start    SessionStart: put the last handoff, the rules and the repo's notes in front of the AI
-//   file     PreToolUse on file edits: show what is pinned to that file's folders, once per folder per session
+//   file     PreToolUse on file edits: show what is pinned to that file's folders, once per folder per session;
+//            the first edit in a repo this session has not loaded yet also brings that repo's handoff and rules
+//   save     PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal (or another
+//            team's) on this machine (see lib/guard.mjs). Reads local files only, never the network
 //   compact  PreCompact: tell the summary what to keep (Claude Code only; Codex ignores PreCompact text)
-// It never blocks and never breaks a session. On any failure (no key, no git, no network, an error answer,
-// bad JSON, too slow) `start` prints a short fallback and the others print nothing. Exit code is always 0
+// Each repo's memory box (personal or which team) is read fresh from its own .constella.json every time.
+// The list of repos on this machine (~/.constella/repos.json, lib/repos.mjs) stays on this machine.
+// It never breaks a session, and it blocks nothing except the one save the guard refuses. On any failure (no
+// key, no git, no network, an error answer, bad JSON, too slow) `start` prints a short fallback and the others
+// print nothing (the guard then allows the save). Exit code is always 0
 // and nothing is written to stderr. The key is sent only in the Authorization header to the Constella API.
 // What leaves the machine: the repo name and the repo-relative paths of files being edited. Never file
 // contents, the branch, or the transcript. The branch is only used locally, inside the text shown to the AI.
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { apiBase, apiKey, callTool, resolveRepoScope } from './lib/api.mjs';
 import { debugLog } from './lib/debug.mjs';
-import { compactInstructions, fallbackBlock, fileBlock, startBlock } from './lib/format.mjs';
+import {
+  compactInstructions,
+  crossRepoBlock,
+  fallbackBlock,
+  fileBlock,
+  linkElsewhereNotice,
+  noRepoFallbackBlock,
+  noRepoStartBlock,
+  siblingSection,
+  startBlock,
+} from './lib/format.mjs';
+import { checkSave } from './lib/guard.mjs';
 import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
 import { detectRepo, folderOf, readRepoConfig, relativeToRepo } from './lib/repo.mjs';
+import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
 import {
   isRepoSeen,
   isTeamAccessDenied,
@@ -27,7 +49,8 @@ import {
 // Node 18 prints an "experimental fetch" warning to stderr; a hook must stay silent there.
 process.emitWarning = () => {};
 
-const BUDGET_MS = { start: 3000, file: 1500, compact: 500 };
+const BUDGET_MS = { start: 3000, file: 1500, save: 800, compact: 500 };
+const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'constella.mjs');
 const SAFETY_MS = 80;
 
 let finished = false;
@@ -72,6 +95,7 @@ async function runStart({ env, input, host, started, budget }) {
   const cwd = input.cwd || process.cwd();
   fallbackOutput = contextJson('SessionStart', fallbackBlock({ repo: '', branch: '', compact }));
   const info = await detectRepo(cwd, 700);
+  if (!info.top) return runStartNoRepo({ env, input, host, started, budget, cwd, compact });
   const repoConfig = readRepoConfig(info.top);
   const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
   let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
@@ -91,6 +115,7 @@ async function runStart({ env, input, host, started, budget }) {
   let fallback = buildFallback(resolved);
   fallbackOutput = fallback;
   pruneSessions(env);
+  recordRepo(env, { top: info.top, repo: resolved.repo });
 
   const key = apiKey(env);
   if (!key) {
@@ -104,7 +129,7 @@ async function runStart({ env, input, host, started, budget }) {
     key,
     client: host,
     name: 'memory_recall',
-    args: { repo: resolved.repo, limit: 12, scope: resolved.recallScope },
+    args: { repo: resolved.repo, limit: 50, scope: resolved.recallScope },
     timeoutMs: remaining(started, budget),
   });
   // Outside contributor cloned a team repo: fall back cleanly to personal memory and cache the denial for 1 hour.
@@ -119,7 +144,7 @@ async function runStart({ env, input, host, started, budget }) {
       key,
       client: host,
       name: 'memory_recall',
-      args: { repo: resolved.repo, limit: 12, scope: 'me' },
+      args: { repo: resolved.repo, limit: 50, scope: 'me' },
       timeoutMs: remaining(started, budget),
     });
   }
@@ -155,6 +180,8 @@ async function runStart({ env, input, host, started, budget }) {
     teamName: repoConfig && resolved.shared ? repoConfig.teamName : '',
     firstSeenNotice,
     teamSkippedNotice,
+    linkNotice: didFallback ? '' : linkedElsewhere(env, resolved, info.top),
+    appendix: siblingSection(sameTeamRepos(env, resolved)),
     compact,
   });
 
@@ -164,7 +191,9 @@ async function runStart({ env, input, host, started, budget }) {
   if (compact || input.source === 'clear') {
     state.asked.clear();
     state.shown.clear();
+    state.loaded.clear();
   }
+  if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
     if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
   }
@@ -174,66 +203,234 @@ async function runStart({ env, input, host, started, budget }) {
   return finish(contextJson('SessionStart', text, { systemMessage }));
 }
 
-/** PreToolUse on an edit: once per folder per session, show the `file`-tier items not shown yet. */
+/**
+ * Inside a team repo: the other repos on this machine linked to the SAME team (box read fresh from each one's
+ * .constella.json). Inside a personal repo: none at all, so a personal session never sees work repos.
+ */
+function sameTeamRepos(env, resolved) {
+  if (!resolved.shared || !resolved.team) return [];
+  const team = resolved.team.toLowerCase();
+  return listRepos(env, {
+    exclude: [resolved.repo],
+    keep: (row) => row.box.shared && String(row.box.team).toLowerCase() === team,
+    limit: 6,
+  }).map((row) => ({ ...row, dir: shortDir(row.dir) }));
+}
+
+/** When this folder is personal but another folder of the same repo is linked to a team: the note saying so. */
+function linkedElsewhere(env, resolved, top) {
+  if (resolved.shared || !resolved.repo) return '';
+  for (const dir of foldersOf(env, resolved.repo)) {
+    if (dir === top) continue;
+    const box = folderBox(env, dir, resolved.repo);
+    if (box.shared) return linkElsewhereNotice(resolved.repo, box, shortDir(dir));
+  }
+  return '';
+}
+
+/**
+ * SessionStart outside any git repo (a home folder, a folder of repos, a notes folder). It never invents a
+ * repo name from the folder. It loads the handoff and rules with mode="start", lists the repos on this
+ * machine (the git repos right inside this folder first), each with its own box, and records those repos.
+ */
+async function runStartNoRepo({ env, input, host, started, budget, cwd, compact }) {
+  const folder = path.basename(path.resolve(cwd)) || cwd;
+  const config = readRepoConfig(cwd);
+  const deniedCached = Boolean(config && isTeamAccessDenied(env, config.team));
+  let resolved = resolveRepoScope({ env, repoConfig: config, detectedRepo: '', deniedTeam: deniedCached });
+  const scanned = scanChildren(cwd);
+  recordRepos(env, scanned);
+  const rows = listRepos(env, { first: scanned, limit: 10 }).map((row) => ({ ...row, dir: shortDir(row.dir) }));
+  const box = resolved.shared ? { ...resolved, teamName: config ? config.teamName : '' } : null;
+  const fallback = contextJson('SessionStart', noRepoFallbackBlock({ folder, rows }));
+  fallbackOutput = fallback;
+  pruneSessions(env);
+
+  const key = apiKey(env);
+  if (!key) {
+    debugLog(env, { mode: 'start', host, outcome: 'no_key', repo: '', ms: Date.now() - started });
+    return finish(fallback);
+  }
+  const base = apiBase(env);
+  const args = { mode: 'start', limit: 50, scope: resolved.recallScope };
+  if (resolved.repo) args.repo = resolved.repo;
+  let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
+  let current = box;
+  if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
+    rememberTeamAccessDenied(env, resolved.team);
+    resolved = resolveRepoScope({ env, repoConfig: config, detectedRepo: '', deniedTeam: true });
+    current = null;
+    res = await callTool({ base, key, client: host, name: 'memory_recall', args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
+  }
+  const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
+  if (!sources) {
+    debugLog(env, { mode: 'start', host, outcome: 'fallback', status: res.status, code: res.code, error: res.error, repo: '', ms: Date.now() - started });
+    return finish(fallback);
+  }
+  const text = noRepoStartBlock({ folder, sources, rows, box: current, compact });
+  const state = loadState(env, input.session_id);
+  if (compact || input.source === 'clear') {
+    state.asked.clear();
+    state.shown.clear();
+    state.loaded.clear();
+  }
+  if (resolved.repo) state.loaded.add(resolved.repo);
+  for (const src of sources) {
+    if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
+  }
+  saveState(state);
+  debugLog(env, { mode: 'start', host, outcome: 'ok_no_repo', status: res.status, items: sources.length, repos: rows.length, chars: text.length, ms: Date.now() - started });
+  return finish(contextJson('SessionStart', text));
+}
+
+/** The nearest folder of `p` that exists (a file being created may sit in a folder that does not exist yet). */
+function nearestDir(p) {
+  let current = p;
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (fs.statSync(current).isDirectory()) return current;
+    } catch {
+      /* keep climbing */
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return '';
+    current = parent;
+  }
+  return '';
+}
+
+/** The key for "this folder of this repo was asked about": repo and folder, so src/ in two repos differ. */
+function askKey(repo, folder) {
+  return `${repo}|${folder}`;
+}
+
+/**
+ * Group the edited files by the git repo each one is in. Most edits are all in the session's own repo; an
+ * edit in another repo (a session started in repo A, or outside git) is found from the file's own folder.
+ * Returns [{ top, detected, rels }].
+ */
+async function filesByRepo(files, cwd) {
+  const home = await detectRepo(cwd, 500);
+  const groups = new Map();
+  for (const file of files.slice(0, 10)) {
+    let top = '';
+    let detected = '';
+    let rel = home.top ? relativeToRepo(home.top, file, cwd) : null;
+    const known = rel ? null : [...groups.values()].find((g) => relativeToRepo(g.top, file, cwd));
+    if (rel) {
+      top = home.top;
+      detected = home.repo;
+    } else if (known) {
+      // Another file of a repo found a moment ago: no need to ask git again.
+      top = known.top;
+      detected = known.detected;
+      rel = relativeToRepo(known.top, file, cwd);
+    } else {
+      const dir = nearestDir(path.dirname(path.resolve(cwd, file)));
+      const found = dir ? await detectRepo(dir, 400) : { top: '' };
+      if (!found.top) continue;
+      rel = relativeToRepo(found.top, file, cwd);
+      if (!rel) continue;
+      top = found.top;
+      detected = found.repo;
+    }
+    if (!groups.has(top)) groups.set(top, { top, detected, rels: [] });
+    groups.get(top).rels.push(rel);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * PreToolUse on an edit. For a repo this session already loaded: once per folder, the `file`-tier items not
+ * shown yet. For a repo it has not loaded (the first edit there): that repo's handoff, rules and pinned notes,
+ * read with THAT repo's own box, and a line saying where its saves go.
+ */
 async function runFile({ env, input, host, started, budget }) {
   const key = apiKey(env);
   if (!key) return finish('');
   const files = editedFiles(input);
   if (!files.length) return finish('');
   const cwd = input.cwd || process.cwd();
-  const info = await detectRepo(cwd, 500);
-  if (!info.top) return finish('');
-  const repoConfig = readRepoConfig(info.top);
-  const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
-  const resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
-  const rels = [...new Set(files.map((f) => relativeToRepo(info.top, f, cwd)).filter(Boolean))];
-  if (!rels.length) {
+  const groups = await filesByRepo(files, cwd);
+  if (!groups.length) {
     debugLog(env, { mode: 'file', host, outcome: 'outside_repo', ms: Date.now() - started });
     return finish('');
   }
 
   const state = loadState(env, input.session_id);
-  const fresh = rels.filter((rel) => !state.asked.has(folderOf(rel))).slice(0, 5);
-  if (!fresh.length) return finish('');
-  // Mark the folders as asked before calling, so a slow or failing server costs at most one call per folder.
-  fresh.forEach((rel) => state.asked.add(folderOf(rel)));
-  saveState(state);
-
   const base = apiBase(env);
-  let res = await callTool({
-    base,
-    key,
-    client: host,
-    name: 'memory_recall',
-    args: { repo: resolved.repo, files: fresh, limit: 6, scope: resolved.recallScope },
-    timeoutMs: remaining(started, budget),
-  });
-  if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
-    rememberTeamAccessDenied(env, resolved.team);
-    res = await callTool({
-      base,
-      key,
-      client: host,
-      name: 'memory_recall',
-      args: { repo: resolved.repo, files: fresh, limit: 6, scope: 'me' },
-      timeoutMs: remaining(started, budget),
-    });
+  const parts = [];
+  for (const group of groups.slice(0, 2)) {
+    const repoConfig = readRepoConfig(group.top);
+    const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
+    let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: group.detected, deniedTeam: deniedCached });
+    const rels = [...new Set(group.rels)];
+    const loaded = state.loaded.has(resolved.repo);
+    const fresh = rels.filter((rel) => !state.asked.has(askKey(resolved.repo, folderOf(rel)))).slice(0, 5);
+    if (loaded && !fresh.length) continue;
+    // Mark before calling, so a slow or failing server costs at most one call per folder (and per repo).
+    fresh.forEach((rel) => state.asked.add(askKey(resolved.repo, folderOf(rel))));
+    if (!loaded) {
+      state.loaded.add(resolved.repo);
+      recordRepo(env, { top: group.top, repo: resolved.repo });
+    }
+    saveState(state);
+
+    const asked = fresh.length ? fresh : rels.slice(0, 5);
+    const args = loaded
+      ? { repo: resolved.repo, files: asked, limit: 6, scope: resolved.recallScope }
+      : { repo: resolved.repo, files: asked, limit: 25, scope: resolved.recallScope };
+    let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
+    if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
+      rememberTeamAccessDenied(env, resolved.team);
+      resolved = resolveRepoScope({ env, repoConfig, detectedRepo: group.detected, deniedTeam: true });
+      res = await callTool({ base, key, client: host, name: 'memory_recall', args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
+    }
+    const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
+    if (!sources) {
+      debugLog(env, { mode: 'file', host, outcome: 'nothing', status: res.status, code: res.code, error: res.error, files: asked, ms: Date.now() - started });
+      continue;
+    }
+    const unseen = sources.filter((s) => s && s.id != null && !state.shown.has(String(s.id)));
+    let text = '';
+    if (loaded) {
+      const items = unseen.filter((s) => s.tier === 'file');
+      if (items.length) text = fileBlock({ files: asked, repo: resolved.repo, sources: items });
+    } else {
+      const box = { ...resolved, teamName: repoConfig && resolved.shared ? repoConfig.teamName : '' };
+      text = crossRepoBlock({ repo: resolved.repo, box, files: asked, sources: unseen });
+    }
+    if (!text) {
+      debugLog(env, { mode: 'file', host, outcome: 'no_new_items', status: res.status, files: asked, ms: Date.now() - started });
+      continue;
+    }
+    unseen.forEach((s) => wasShown(text, s.id) && state.shown.add(String(s.id)));
+    parts.push(text);
+    debugLog(env, { mode: 'file', host, outcome: loaded ? 'ok' : 'ok_other_repo', status: res.status, items: unseen.length, files: asked, repo: resolved.repo, ms: Date.now() - started });
   }
-  const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
-  if (!sources) {
-    debugLog(env, { mode: 'file', host, outcome: 'nothing', status: res.status, code: res.code, error: res.error, files: fresh, ms: Date.now() - started });
-    return finish('');
-  }
-  const items = sources.filter((s) => s && s.tier === 'file' && s.id != null && !state.shown.has(String(s.id)));
-  if (!items.length) {
-    debugLog(env, { mode: 'file', host, outcome: 'no_new_items', status: res.status, files: fresh, ms: Date.now() - started });
-    return finish('');
-  }
-  const text = fileBlock({ files: fresh, repo: resolved.repo, sources: items });
-  items.forEach((s) => wasShown(text, s.id) && state.shown.add(String(s.id)));
   saveState(state);
-  debugLog(env, { mode: 'file', host, outcome: 'ok', status: res.status, items: items.length, files: fresh, ms: Date.now() - started });
-  return finish(contextJson('PreToolUse', text));
+  if (!parts.length) return finish('');
+  return finish(contextJson('PreToolUse', parts.join('\n\n')));
+}
+
+/**
+ * PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal, or another
+ * team's, on this machine. Prints nothing (allow) in every other case, including any error.
+ */
+function runSave({ env, input, host, started }) {
+  let verdict = { deny: false };
+  try {
+    verdict = checkSave(env, input && input.tool_input, { cli: `node "${CLI_PATH}"` });
+  } catch {
+    verdict = { deny: false };
+  }
+  debugLog(env, { mode: 'save', host, outcome: verdict.deny ? 'denied' : 'allowed', repo: verdict.repo || '', ms: Date.now() - started });
+  if (!verdict.deny) return finish('');
+  return finish(
+    JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: verdict.reason },
+    }),
+  );
 }
 
 /** PreCompact: Claude Code uses plain stdout as instructions for the summary. Codex ignores it, so print nothing. */
@@ -256,6 +453,7 @@ async function main() {
   const ctx = { env, input, host, started, budget };
   if (mode === 'start') return runStart(ctx);
   if (mode === 'file') return runFile(ctx);
+  if (mode === 'save') return runSave(ctx);
   if (mode === 'compact') return runCompact(ctx);
   return finish('');
 }

@@ -231,6 +231,7 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     assert.deepEqual(req.body.arguments, {
       mode: 'start',
       scope: 'all',
+      limit: 50,
       places: [{ kind: 'role', key: 'senior-frontend' }],
     });
     assert.equal('repo' in req.body.arguments, false);
@@ -562,14 +563,14 @@ test('resolveConfig falls back to env vars and TranscriptManager + formatStartBl
   assert.equal(cfg.uploadMode, 'incremental');
   assert.deepEqual(cfg.defaultPlaces, [{ kind: 'client', key: 'acme' }]);
 
-  const big = Array.from({ length: 40 }, (_, i) => ({
+  const big = Array.from({ length: 80 }, (_, i) => ({
     id: `m-${i}`,
     kind: 'fact',
     title: `Fact ${i}`,
     text: 'X'.repeat(300),
   }));
   const formatted = formatStartBlock({ sources: big });
-  assert.ok(formatted.text.length <= 3600);
+  assert.ok(formatted.text.length <= 10000);
   assert.match(formatted.text, /more memories omitted/);
 
   assert.equal(typeof TranscriptManager, 'function');

@@ -55,7 +55,7 @@ describe('Codex', () => {
       assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
       assert.ok(out.hookSpecificOutput.additionalContext.includes('[r1]'));
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
-      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', limit: 12, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', limit: 50, scope: 'me' });
     } finally {
       await api.close();
     }
@@ -78,7 +78,8 @@ describe('Codex', () => {
       assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
       assert.ok(contextOf(res.stdout).includes('[f1]'));
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
-      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me' });
+      // No SessionStart ran in this session, so this first edit also loads the repo's rules (limit 25).
+      assert.deepEqual(api.requests[0].body.arguments, { repo: 'acme/widget', files: ['src/api/users.ts'], limit: 25, scope: 'me' });
     } finally {
       await api.close();
     }

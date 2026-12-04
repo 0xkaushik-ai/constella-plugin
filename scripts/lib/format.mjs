@@ -1,6 +1,6 @@
 // The text the hooks put in front of the AI. Short, plain, and always under a hard character cap.
 
-export const START_CAP = 3500;
+export const START_CAP = 10000;
 export const FILE_CAP = 1500;
 const HANDOFF_CUT = 900;
 const TITLE_CUT = 100;
@@ -268,7 +268,7 @@ const SUMMARY_SHOWN = 140;
 /** "team Acme" or "personal". `box` is { shared, team, teamName }. */
 export function boxLabel(box) {
   if (!box || !box.shared) return 'personal';
-  return `team ${safeName(box.teamName || box.team, box.team)}`;
+  return box.teamName ? `team ${safeName(box.teamName, box.team)}` : safeName(box.team, 'team');
 }
 
 /** The call that loads a repo's handoff and standing rules: memory_recall(repo=..., [scope=...,] mode="start"). */

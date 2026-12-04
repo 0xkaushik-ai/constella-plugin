@@ -31,6 +31,8 @@ As soon as you know the task, call:
 
 In a **shared team repo** (when `.constella.json` is present or the session-start block shows `team: team:<id>`), ALWAYS pass `scope="me+team:<id>"` (and the canonical `repo` from the session-start block) on mid-session `memory_recall` calls so both personal and team decisions are searched. In a **personal repo** (no `.constella.json`), omit `scope` or pass `scope="me"` — never pull work team rules into personal repos.
 
+**Outside a repo, or moving to another repo.** Every repo has its own memory box (personal, or one team), and the box follows the repo. When the session started outside a git repo, the start block lists the repos on this machine, each with its own `load:` call and `save:` target. Before working in one, call its load call once: `memory_recall(repo="<repo>", scope="<its scope>", mode="start")`. `mode="start"` brings its handoff and standing rules; a call with only `query=` brings search hits, not rules (add `include_rules=true` for a one-off question). Then search as usual with that repo's scope. The first edit in another repo also brings its rules by itself, with a line saying where its saves go. Never use one repo's `scope` or `to` for another repo.
+
 Treat what comes back as standing decisions. Follow its rules. If the user's request goes against a saved rule or decision, say so and ask which one wins. Do not pick quietly.
 
 ## 3. What to save
@@ -52,6 +54,9 @@ Personal vs. team split (in a shared repo with `.constella.json`):
 - Shared codebase `decision`, `rule`, `lesson`, `fact` → `to="team:<id>"` (the team shown in the session-start block).
 - Personal `preference`, "note to self", and solo WIP `handoff` → `to="me"` (only pass `to="team:<id>"` on a handoff if the user asks to share it with the team).
 - In a personal repo (no `.constella.json`) → ALWAYS `to="me"`.
+- A memory about another repo → that repo's own save target (from the start block's repo list, or the block shown before the first edit there).
+
+If a save comes back refused because the repo is personal (or linked to another team) on this machine, save it again with the target the message names. Do not drop `places` to get around it. If the user really wants a personal repo's memory shared with a team, ask them, then link the repo (`team link`, section 10) and save again.
 
 How to write it:
 

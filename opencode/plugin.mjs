@@ -219,6 +219,8 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     const recallArgs = {
       mode: 'start',
       scope: activeRecallScope(),
+      // 50 seats, not the server default 8: rules and pinned notes no longer crowd out the compact index.
+      limit: 50,
     };
     if (detectedRepo) {
       recallArgs.repo = detectedRepo;

@@ -3,10 +3,12 @@
 // Design rules:
 // - The session-start block is computed ONCE per session and pushed identically on every turn so
 //   provider prompt caching stays warm.
-// - Hard character caps keep token overhead predictable (`START_CAP = 3500`, `TURN_CAP = 1200`).
+// - Hard character caps keep token overhead predictable (`START_CAP = 10000`, `TURN_CAP = 1200`).
+//   10,000, not 3,500 (2026-12-03): 3,500 chars starved the start block once a workspace had many rules,
+//   so pinned notes and the index were cut; ~10k chars is still only ~2.5k tokens, cached once per session.
 // - Works identically for coding repos (repo/files) and non-code teams (role/client/task/topic).
 
-export const START_CAP = 3500;
+export const START_CAP = 10000;
 export const TURN_CAP = 1200;
 const HANDOFF_CUT = 900;
 const TITLE_CUT = 100;

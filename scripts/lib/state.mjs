@@ -1,5 +1,6 @@
 // Small files the hook keeps on this machine, in the plugin's data folder:
-//   sessions/<session_id>.json   folders already asked about and memory ids already shown, per session
+//   sessions/<session_id>.json   folders already asked about, memory ids already shown, and repos already
+//                                loaded (their handoff and rules are in the AI's context), per session
 //   debug.log                    only when CONSTELLA_DEBUG=1 (see debug.mjs)
 // Nothing here ever holds the key, a file's contents or the session transcript.
 
@@ -123,14 +124,18 @@ function safeId(sessionId) {
   return clean && clean !== '.' && clean !== '..' ? clean : 'unknown';
 }
 
-/** Load one session's state. Returns { file, asked: Set<folder>, shown: Set<id> }; empty sets when new or unreadable. */
+/**
+ * Load one session's state. Returns { file, asked: Set<"repo|folder">, shown: Set<id>, loaded: Set<repo> };
+ * empty sets when new or unreadable.
+ */
 export function loadState(env, sessionId) {
   const file = path.join(dataDir(env), 'sessions', `${safeId(sessionId)}.json`);
-  const state = { file, asked: new Set(), shown: new Set() };
+  const state = { file, asked: new Set(), shown: new Set(), loaded: new Set() };
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Array.isArray(raw.asked)) raw.asked.forEach((f) => typeof f === 'string' && state.asked.add(f));
     if (Array.isArray(raw.shown)) raw.shown.forEach((id) => typeof id === 'string' && state.shown.add(id));
+    if (Array.isArray(raw.loaded)) raw.loaded.forEach((r) => typeof r === 'string' && state.loaded.add(r));
   } catch {
     /* new session or unreadable file: start empty */
   }
@@ -142,7 +147,12 @@ export function saveState(state) {
   try {
     fs.mkdirSync(path.dirname(state.file), { recursive: true });
     const tmp = `${state.file}.${process.pid}.tmp`;
-    const body = { asked: [...state.asked].slice(-500), shown: [...state.shown].slice(-1000), saved_at: Date.now() };
+    const body = {
+      asked: [...state.asked].slice(-500),
+      shown: [...state.shown].slice(-1000),
+      loaded: [...(state.loaded || [])].slice(-50),
+      saved_at: Date.now(),
+    };
     fs.writeFileSync(tmp, JSON.stringify(body));
     fs.renameSync(tmp, state.file);
     return true;
