@@ -23,6 +23,9 @@ import { homeDir, sameServer } from './credentials.mjs';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OPENCODE_PLUGIN_ID = 'constella-memory';
 const OPENCODE_PLUGIN_FILES = ['index.mjs', 'plugin.mjs', 'client.mjs', 'format.mjs', 'transcript.mjs', 'package.json'];
+// Files outside `opencode/` that the plugin imports by a relative path (`../scripts/lib/repo.mjs`).
+// Paths are from the repo root; each is copied to the same place next to the installed plugin folder.
+const OPENCODE_PLUGIN_IMPORTS = ['scripts/lib/repo.mjs'];
 
 export const MARKETPLACE_SOURCE = 'Beemo-AI/constella-plugin';
 const PLUGIN = 'constella@constella';
@@ -403,16 +406,26 @@ export function withOpenCodePlugin(config, pluginSource) {
   return base;
 }
 
-/** Copy the self-contained `opencode/` plugin files into `~/.constella/opencode-plugin` (stable across npx runs). */
+/**
+ * Copy the `opencode/` plugin files into `~/.constella/opencode-plugin` (stable across npx runs), and the
+ * few files they import from the rest of the repo to the same relative place (`~/.constella/scripts/lib/`),
+ * so the installed plugin loads without the checkout it came from.
+ */
 function installOpenCodeFiles(env) {
   const srcDir = path.join(REPO_ROOT, 'opencode');
-  const destDir = path.join(homeDir(env), 'opencode-plugin');
+  const home = homeDir(env);
+  const destDir = path.join(home, 'opencode-plugin');
   fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
   for (const name of OPENCODE_PLUGIN_FILES) {
     const src = path.join(srcDir, name);
     if (!fs.existsSync(src)) continue;
     const content = fs.readFileSync(src, 'utf8');
     writeFileAtomic(path.join(destDir, name), content, 0o644);
+  }
+  for (const rel of OPENCODE_PLUGIN_IMPORTS) {
+    const dest = path.join(home, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+    writeFileAtomic(dest, fs.readFileSync(path.join(REPO_ROOT, ...rel.split('/')), 'utf8'), 0o644);
   }
   return destDir;
 }
