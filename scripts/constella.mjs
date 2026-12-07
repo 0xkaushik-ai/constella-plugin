@@ -39,7 +39,7 @@ const USAGE = `Constella memory from the command line.
                     --no-open --email <address> --only claude,codex,cursor,opencode --join <link|token>
                     --file <path> (also bring that file in) --plain)
   constella import  <file> [file...]  (.md, .mdx or .txt files, or comma-separated: they go to your Constella
-                    Library and are read into memories your coding agents can recall. Files leave this computer.)
+                    Library and are read into memories your coding agents can recall.)
   constella logout  (forget the key saved on this computer)
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)

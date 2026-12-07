@@ -59,7 +59,7 @@ What it does:
 
 **Two looks, same work.** Run it yourself in a terminal and it is a short guided flow: pick which agents to connect, sign in in your browser, watch each one connect, and (when your Constella server can read files) optionally load existing files. Run by an AI agent, in CI, with `--plain`, or on Node older than 20.12, it prints plain `ok` / `FAIL` lines with the same exit codes as before (0 done, 1 something failed, 3 still waiting for the sign-in).
 
-**Start with existing files.** Setup can load one or more text files (`.md`, `.mdx`, `.txt` — separate multiple paths with commas): they go into your Constella Library and are read into memories your coding agents can recall. Files leave this computer, and setup says so before anything is sent. Files that look like secrets (`.env`, keys) are refused. Later, or for more files:
+**Start with existing files.** Setup can load one or more text files (`.md`, `.mdx`, `.txt` — separate multiple paths with commas): they go into your Constella Library and are read into memories your coding agents can recall. Files that look like secrets (`.env`, keys) are refused. Later, or for more files:
 
 ```sh
 npx -y constella@latest import ./docs/decisions.md ./CLAUDE.md

@@ -246,7 +246,7 @@ async function askForFiles(ui, { ask, cwd, env }) {
       message: [
         'Which files? (separate with commas)',
         `${c.gray('│')}  ${c.dim('Files go to your Constella Library, then are read into memories your')}`,
-        `${c.gray('│')}  ${c.dim('coding agents can recall. Files leave this computer.')}`,
+        `${c.gray('│')}  ${c.dim('coding agents can recall.')}`,
         `${c.gray('│')}  ${c.dim('Enter: confirm • Esc: go back')}`,
       ].join('\n'),
       initialValue: suggestFile(cwd, top),
@@ -484,8 +484,8 @@ export async function runGuidedImport({ env = process.env, flags = {}, found, fi
   const names = checked.files.map((f) => path.basename(f.file));
   const notice =
     names.length === 1
-      ? `${names[0]} goes to your Constella Library, then it is read into memories. It leaves this computer.`
-      : `${names.join(', ')} go to your Constella Library, then are read into memories. They leave this computer.`;
+      ? `${names[0]} goes to your Constella Library, then it is read into memories.`
+      : `${names.join(', ')} go to your Constella Library, then are read into memories.`;
   ui.write(`${ui.c.dim(notice)}`);
   let failed = false;
   for (const one of checked.files) {

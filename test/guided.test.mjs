@@ -339,7 +339,7 @@ describe('guided setup, screen by screen', () => {
         [
           '◆  Which files? (separate with commas)',
           '│  Files go to your Constella Library, then are read into memories your',
-          '│  coding agents can recall. Files leave this computer.',
+          '│  coding agents can recall.',
           '│  Enter: confirm • Esc: go back',
           '│  ./CLAUDE.md█',
           '└',
@@ -850,7 +850,7 @@ describe('plain mode (AI agents, CI, --plain, no keyboard)', () => {
 });
 
 describe('constella import at a keyboard', () => {
-  test('says the file leaves this computer, then shows the read', async () => {
+  test('says where the file goes, then shows the read', async () => {
     const api = await fakeServer({ importer: QUEUED, jobs: [DONE] });
     const box = sandbox();
     const term = fakeTerminal();
@@ -860,7 +860,7 @@ describe('constella import at a keyboard', () => {
       writeCredentials({ api_key: FAKE_KEY, api_url: api.url }, env);
       assert.equal(await runImport({ env, file: 'notes.md', input: term.input, output: term.output, cwd: box.dir }), 0);
       const screen = term.screen();
-      assert.match(screen, /^notes\.md goes to your Constella Library, then it is read into memories\. It leaves this computer\.$/m);
+      assert.match(screen, /^notes\.md goes to your Constella Library, then it is read into memories\.$/m);
       assert.match(screen, /^◆ {2}Created 12 memories from 1 file$/m);
       assert.match(screen, /^└ {2}Done$/m);
     } finally {
