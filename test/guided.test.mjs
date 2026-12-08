@@ -529,8 +529,9 @@ describe('guided setup, screen by screen', () => {
       s.term.press(KEYS.enter);
       assert.equal(await s.done, 0);
       const finalScreen = s.term.screen();
-      // Collapsed submitted summary shows clean agent names without "(found)".
-      assert.match(finalScreen, /^│ {2}Claude Code, Cursor$/m);
+      // Collapsed Screen 2 does not repeat the selected agents between the diamonds.
+      assert.ok(!finalScreen.includes('Claude Code, Cursor'));
+      assert.match(finalScreen, /^◇ {2}Setup memory for your coding agents\n│\n◇ {2}Signed in as mia@example\.com$/m);
       assert.match(finalScreen, /^◆ {2}Agents {8}Claude Code · Cursor$/m);
     } finally {
       await s.close();
@@ -804,13 +805,23 @@ describe('guided setup, screen by screen', () => {
 });
 
 describe('guided sign-in (screen 3)', () => {
-  test('opens the browser right away, shows waiting + fallback link, and goes on once signed in', async () => {
+  test('prompts "Press Enter to log in in browser", then opens the browser in the same step and goes on once signed in', async () => {
     const s = await stage({ server: {}, signedIn: false, flags: { only: 'cursor' } });
     try {
+      const prompted = await s.term.waitFor('Press Enter to log in in browser');
+      assert.equal(
+        tail(prompted, 'Sign in to Constella'),
+        ['◆  Sign in to Constella in browser', '│  Press Enter to log in in browser', '└'].join('\n'),
+      );
+      assert.equal(fs.existsSync(path.join(s.box.home, 'signin.json')), false);
+
+      s.term.press(KEYS.enter);
       const waiting = await s.term.waitFor('or open this link:');
+      // Replaced in place inside the same step (only one Sign in diamond, no prompt line left behind).
+      assert.equal((waiting.match(/Sign in to Constella in browser/g) || []).length, 1);
+      assert.ok(!waiting.includes('Press Enter to log in in browser'));
       assert.match(waiting, /^◆ {2}Sign in to Constella in browser$/m);
       assert.match(waiting, /^│ {2}[◒◐◓◑] Waiting for you in the browser\.\.\. {2}\(up to 10 minutes\)$/m);
-      assert.ok(!waiting.includes('Press Enter to open your browser'));
       const link = JSON.parse(fs.readFileSync(path.join(s.box.home, 'signin.json'), 'utf8')).url;
       assert.ok(s.term.raw().includes(link));
       const tab = await fetch(link); // the "browser"
@@ -827,12 +838,38 @@ describe('guided sign-in (screen 3)', () => {
     }
   });
 
+  test('after selecting agents, omits the selected-agents line and Esc on sign-in prompt cancels cleanly', async () => {
+    const s = await stage({ server: {}, signedIn: false });
+    try {
+      await s.term.waitFor('Enter: confirm');
+      s.term.press(KEYS.enter);
+      const prompted = await s.term.waitFor('Press Enter to log in in browser');
+      assert.equal(
+        tail(prompted, 'Setup memory for'),
+        [
+          '◇  Setup memory for your coding agents',
+          '│',
+          '◆  Sign in to Constella in browser',
+          '│  Press Enter to log in in browser',
+          '└',
+        ].join('\n'),
+      );
+      assert.ok(!prompted.includes('Claude Code, Codex, Cursor'));
+      s.term.press(KEYS.esc);
+      assert.equal(await s.done, 1);
+      assert.ok(s.term.screen().includes('Stopped. Nothing was changed.'));
+      assert.equal(fs.existsSync(path.join(s.box.home, 'signin.json')), false);
+    } finally {
+      await s.close();
+    }
+  });
+
   test('--no-open shows the link without opening a browser; --wait caps the wait and exits 3', async () => {
     const s = await stage({ server: {}, signedIn: false, flags: { only: 'cursor', 'no-open': true, wait: '1' } });
     try {
       const waiting = await s.term.waitFor('Open this link:');
       assert.match(waiting, /^◆ {2}Sign in to Constella in browser$/m);
-      assert.ok(!waiting.includes('Press Enter to open your browser'));
+      assert.ok(!waiting.includes('Press Enter to log in in browser'));
       assert.match(waiting, /\(up to 1 minute\)/);
       assert.equal(await s.done, 3);
       assert.match(s.term.screen(), /^▲ {2}Still waiting for you\. Sign in, press Allow, then run the same command again\.$/m);

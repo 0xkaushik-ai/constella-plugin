@@ -148,15 +148,19 @@ function rowsOf(lines, columns) {
 export function liveBlock(output, render, { everyMs = 90 } = {}) {
   let frame = 0;
   let drawn = 0;
+  let last = null;
   let stopped = false;
   const columns = () => output.columns || 80;
-  const draw = () => {
+  const draw = (force = false) => {
     const lines = render(frame);
+    const body = `${lines.join('\n')}\n`;
+    if (!force && body === last) return;
     let text = '';
     if (drawn) text += `${ESC}${drawn}A`; // back up to the block's first row
     text += `\r${ESC}J`; // and clear from there down
-    text += `${lines.join('\n')}\n`;
+    text += body;
     drawn = rowsOf(lines, columns());
+    last = body;
     output.write(text);
   };
   const showCursor = () => output.write(`${ESC}?25h`);
@@ -166,7 +170,7 @@ export function liveBlock(output, render, { everyMs = 90 } = {}) {
   };
   output.write(`${ESC}?25l`);
   process.once('SIGINT', onSignal);
-  draw();
+  draw(true);
   const timer = setInterval(() => {
     frame += 1;
     draw();

@@ -17,7 +17,7 @@ import { detectRepo } from './repo.mjs';
 import { TOOLS, findSavedKey, joinTeam, nodePathNote, onlyFrom, startSignIn, toolSteps, waitForSignIn, waitMsFrom, whatIsThere } from './setup.mjs';
 import { openBrowser } from './signin.mjs';
 import { detectTools } from './tools.mjs';
-import { SPIN_FRAMES, banner, bar, colorOn, count, fit, liveBlock, paint, stepLine, tipsBox, wrap } from './tui.mjs';
+import { SPIN_FRAMES, banner, bar, colorOn, count, fit, liveBlock, paint, pressEnter, stepLine, tipsBox, wrap } from './tui.mjs';
 import * as clack from '../vendor/clack.mjs';
 
 const WEB_APP = 'the.constella.app';
@@ -110,23 +110,8 @@ async function pickAgents(ui, detected) {
       ];
       const chosen = this.value ?? [];
 
-      if (state === 'submit') {
-        const summary =
-          options
-            .filter((opt) => chosen.includes(opt.value))
-            .map((opt) => c.dim(opt.label))
-            .join(c.dim(', ')) || c.dim('none');
-        return [...header, `${c.gray(clack.S_BAR)}  ${summary}`].join('\n');
-      }
-
-      if (state === 'cancel') {
-        const summary = options
-          .filter((opt) => chosen.includes(opt.value))
-          .map((opt) => c.dim(opt.label))
-          .join(c.dim(', '));
-        return summary
-          ? [...header, `${c.gray(clack.S_BAR)}  ${summary}`, c.gray(clack.S_BAR)].join('\n')
-          : [...header, c.gray(clack.S_BAR)].join('\n');
+      if (state === 'submit' || state === 'cancel') {
+        return [...header, c.gray(clack.S_BAR)].join('\n');
       }
 
       // Show a pointer on the focused row and always keep "(found)" / "(not found on this computer)" visible
@@ -163,24 +148,56 @@ async function signIn(ui, { env, flags, cliPath }) {
     return here;
   }
 
-  const started = await startSignIn({ env, cliPath, flags });
-  if (started.error) {
-    ui.fail(started.error);
-    return { code: 1 };
-  }
-  const url = started.url || '';
-  if (url && !started.reused && !flags['no-open']) openBrowser(url, env);
-
   const waitMs = waitMsFrom(flags, 600);
   const minutes = Math.max(1, Math.round(waitMs / 60000));
-  const linkLine = url ? `${c.gray('│')}  ${c.dim(flags['no-open'] ? 'Open this link:' : 'or open this link:')} ${url}` : '';
-  const live = liveBlock(ui.output, (frame) =>
-    [
+  let phase = flags['no-open'] ? 'opening' : 'prompt';
+  let url = '';
+
+  const live = liveBlock(ui.output, (frame) => {
+    if (phase === 'prompt') {
+      return [
+        `${c.cyan('◆')}  Sign in to Constella in browser`,
+        `${c.cyan('│')}  Press Enter to log in in browser`,
+        c.cyan('└'),
+      ];
+    }
+    if (phase === 'opening') {
+      return [
+        `${c.cyan('◆')}  Sign in to Constella in browser`,
+        stepLine({ state: 'spin', frame, c, text: flags['no-open'] ? 'Starting sign-in...' : 'Opening browser...' }),
+      ];
+    }
+    const linkLine = url ? `${c.gray('│')}  ${c.dim(flags['no-open'] ? 'Open this link:' : 'or open this link:')} ${url}` : '';
+    return [
       `${c.cyan('◆')}  Sign in to Constella in browser`,
       stepLine({ state: 'spin', frame, c, text: `Waiting for you in the browser...  ${c.dim(`(up to ${count(minutes, 'minute')})`)}` }),
       linkLine,
-    ].filter(Boolean),
-  );
+    ].filter(Boolean);
+  });
+
+  if (phase === 'prompt') {
+    const go = await pressEnter(ui.input);
+    if (!go) {
+      live.stop({ clear: true });
+      ui.write([`${c.red('■')}  Sign in to Constella in browser`, c.gray('│')]);
+      clack.cancel('Stopped. Nothing was changed.', { output: ui.output });
+      return { code: 1 };
+    }
+    phase = 'opening';
+    live.update();
+  }
+
+  const started = await startSignIn({ env, cliPath, flags });
+  if (started.error) {
+    live.stop({ clear: true });
+    ui.fail(started.error);
+    return { code: 1 };
+  }
+  url = started.url || '';
+  if (url && !flags['no-open']) openBrowser(url, env);
+  phase = 'waiting';
+  live.update();
+
   const found = await waitForSignIn({ env, waitMs, url });
   live.stop({ clear: !found.waiting }); // the long link goes away once it is no longer needed
   if (found.waiting) {
