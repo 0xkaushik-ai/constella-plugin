@@ -308,7 +308,15 @@ describe('guided setup, screen by screen', () => {
       assert.ok(two.includes(`One memory for all your coding agents.                 v${VERSION}`));
       assert.equal(
         tail(two, 'Setup memory for'),
-        ['◆  Setup memory for your coding agents', '│  ◼ Claude Code (found)', '│  ◼ Codex (found)', '│  ◼ Cursor (found)', '│  ◻ OpenCode  (not found on this computer)', '│  ↑/↓ to navigate • Space: select • Enter: confirm', '└'].join('\n'),
+        [
+          '◆  Setup memory for your coding agents',
+          '│  ▸ ◼ Claude Code (found)',
+          '│    ◼ Codex (found)',
+          '│    ◼ Cursor (found)',
+          '│    ◻ OpenCode  (not found on this computer)',
+          '│  ↑/↓ to navigate • Space: select • Enter: confirm',
+          '└',
+        ].join('\n'),
       );
       s.term.press(KEYS.enter);
 
@@ -453,11 +461,113 @@ describe('guided setup, screen by screen', () => {
     try {
       await s.term.waitFor('Enter: confirm');
       s.term.press(KEYS.space); // the cursor starts on Claude Code
-      await s.term.waitFor('◻ Claude Code');
+      await s.term.waitFor('▸ ◻ Claude Code (found)');
       s.term.press(KEYS.enter);
       assert.equal(await s.done, 0);
       assert.match(s.term.screen(), /^◆ {2}Agents {8}Codex · Cursor$/m);
       assert.ok(!s.box.calls().some((line) => line.startsWith('claude plugin')));
+    } finally {
+      await s.close();
+    }
+  });
+
+  test('arrow keys move the active-row triangle and toggling keeps (found) intact', async () => {
+    const s = await stage({ server: {} });
+    try {
+      await s.term.waitFor('Enter: confirm');
+      // Deselect Claude Code (cursor 0), then move down to Codex (cursor 1):
+      // the pointer moves to Codex and "(found)" stays on the deselected Claude Code row.
+      s.term.press(KEYS.space);
+      await s.term.waitFor('│  ▸ ◻ Claude Code (found)');
+      s.term.press(KEYS.down);
+      const onCodex = await s.term.waitFor('│  ▸ ◼ Codex (found)');
+      assert.equal(
+        tail(onCodex, 'Setup memory for'),
+        [
+          '◆  Setup memory for your coding agents',
+          '│    ◻ Claude Code (found)',
+          '│  ▸ ◼ Codex (found)',
+          '│    ◼ Cursor (found)',
+          '│    ◻ OpenCode  (not found on this computer)',
+          '│  ↑/↓ to navigate • Space: select • Enter: confirm',
+          '└',
+        ].join('\n'),
+      );
+      // Deselect Codex too, move down to Cursor: both deselected rows keep "(found)".
+      s.term.press(KEYS.space);
+      await s.term.waitFor('│  ▸ ◻ Codex (found)');
+      s.term.press(KEYS.down);
+      const onCursor = await s.term.waitFor('│  ▸ ◼ Cursor (found)');
+      assert.ok(onCursor.includes('│    ◻ Claude Code (found)'));
+      assert.ok(onCursor.includes('│    ◻ Codex (found)'));
+      // Move back up to Claude Code and re-select: "(found)" stays and checkbox flips back to ◼.
+      s.term.press(KEYS.up);
+      await s.term.waitFor('│  ▸ ◻ Codex (found)');
+      s.term.press(KEYS.up);
+      await s.term.waitFor('│  ▸ ◻ Claude Code (found)');
+      s.term.press(KEYS.space);
+      const reselected = await s.term.waitFor('│  ▸ ◼ Claude Code (found)');
+      assert.ok(reselected.includes('│    ◻ Codex (found)'));
+      assert.ok(reselected.includes('│    ◼ Cursor (found)'));
+      // Pressing "a" toggles all selected/deselected; "(found)" never disappears on any detected agent.
+      s.term.press('a'); // selects all 4
+      await s.term.waitFor('│    ◼ OpenCode  (not found on this computer)');
+      s.term.press('a'); // deselects all 4
+      const noneSelected = await s.term.waitFor('│  ▸ ◻ Claude Code (found)');
+      assert.ok(noneSelected.includes('│    ◻ Codex (found)'));
+      assert.ok(noneSelected.includes('│    ◻ Cursor (found)'));
+      assert.ok(noneSelected.includes('│    ◻ OpenCode  (not found on this computer)'));
+      // Re-select Claude Code and Cursor so we also check the collapsed summary line.
+      s.term.press(KEYS.space);
+      await s.term.waitFor('│  ▸ ◼ Claude Code (found)');
+      s.term.press(KEYS.down);
+      await s.term.waitFor('│  ▸ ◻ Codex (found)');
+      s.term.press(KEYS.down);
+      await s.term.waitFor('│  ▸ ◻ Cursor (found)');
+      s.term.press(KEYS.space);
+      await s.term.waitFor('│  ▸ ◼ Cursor (found)');
+      s.term.press(KEYS.enter);
+      assert.equal(await s.done, 0);
+      const finalScreen = s.term.screen();
+      // Collapsed submitted summary shows clean agent names without "(found)".
+      assert.match(finalScreen, /^│ {2}Claude Code, Cursor$/m);
+      assert.match(finalScreen, /^◆ {2}Agents {8}Claude Code · Cursor$/m);
+    } finally {
+      await s.close();
+    }
+  });
+
+  test('select agents under NO_COLOR still shows the triangle indicator with zero color codes', async () => {
+    const api = await fakeServer({});
+    const box = sandbox({ tools: ['claude'], cursor: true });
+    const term = fakeTerminal();
+    try {
+      const env = box.env({ CONSTELLA_API_URL: api.url, NO_COLOR: '1' });
+      writeCredentials({ api_key: FAKE_KEY, api_url: api.url, email: 'mia@example.com' }, env);
+      const done = runSetup({ env, flags: {}, cliPath: CLI, input: term.input, output: term.output, cwd: box.dir });
+      const two = await term.waitFor('Enter: confirm');
+      assert.ok(two.includes('│  ▸ ◼ Claude Code (found)'));
+      assert.ok(two.includes('│    ◼ Cursor (found)'));
+      term.press(KEYS.down);
+      const moved = await term.waitFor('│  ▸ ◻ Codex  (not found on this computer)');
+      assert.ok(moved.includes('│    ◼ Claude Code (found)'));
+      term.press(KEYS.enter);
+      assert.equal(await done, 0);
+      assert.ok(!/\u001b\[(3\d|9\d|38;5;\d+|2|1)m/.test(term.raw()));
+    } finally {
+      await api.close();
+      removeDir(box.dir);
+    }
+  });
+
+  test('Esc on select agents stops cleanly with exit 1', async () => {
+    const s = await stage({ server: {} });
+    try {
+      await s.term.waitFor('Enter: confirm');
+      s.term.press(KEYS.esc);
+      assert.equal(await s.done, 1);
+      assert.ok(s.term.screen().includes('Stopped. Nothing was changed.'));
+      assert.ok(s.box.calls().every((line) => line.endsWith(' --version')));
     } finally {
       await s.close();
     }

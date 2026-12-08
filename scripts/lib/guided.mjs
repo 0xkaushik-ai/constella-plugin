@@ -17,7 +17,7 @@ import { detectRepo } from './repo.mjs';
 import { TOOLS, findSavedKey, joinTeam, nodePathNote, onlyFrom, startSignIn, toolSteps, waitForSignIn, waitMsFrom, whatIsThere } from './setup.mjs';
 import { openBrowser } from './signin.mjs';
 import { detectTools } from './tools.mjs';
-import { SPIN_FRAMES, banner, bar, colorOn, count, fit, liveBlock, paint, stepLine, tipsBox } from './tui.mjs';
+import { SPIN_FRAMES, banner, bar, colorOn, count, fit, liveBlock, paint, stepLine, tipsBox, wrap } from './tui.mjs';
 import * as clack from '../vendor/clack.mjs';
 
 const WEB_APP = 'the.constella.app';
@@ -65,19 +65,85 @@ function whenOf(src) {
 
 /** Ask which agents to connect. Returns a list of tool names (may be empty), or null when cancelled. */
 async function pickAgents(ui, detected) {
+  const { c } = ui;
   const anyFound = TOOLS.some(([name]) => detected[name]);
-  const picked = await clack.multiselect({
+  const titleLines = anyFound
+    ? ['Setup memory for your coding agents']
+    : [
+        'Setup memory for your coding agents',
+        "None found on this computer. Pick the ones you'll use, or press Enter to only sign in.",
+      ];
+  const options = TOOLS.map(([value, label]) => ({ value, label, found: Boolean(detected[value]) }));
+  const pointer = clack.unicodeOr('▸', '>');
+  const boxOn = clack.S_CHECKBOX_SELECTED;
+  const boxActive = clack.S_CHECKBOX_ACTIVE;
+  const boxOff = clack.S_CHECKBOX_INACTIVE;
+
+  const picked = await new clack.MultiSelectPrompt({
     ...ui.io,
-    message: anyFound
-      ? 'Setup memory for your coding agents'
-      : 'Setup memory for your coding agents\nNone found on this computer. Pick the ones you\'ll use, or press Enter to only sign in.',
-    // A hint shows only on ticked lines and the line the cursor is on, so "not found" is part of the label.
-    options: TOOLS.map(([value, label]) =>
-      detected[value] ? { value, label, hint: 'found' } : { value, label: `${label}  ${ui.c.dim('(not found on this computer)')}` },
-    ),
+    options,
     initialValues: TOOLS.filter(([name]) => detected[name]).map(([name]) => name),
     required: false,
-  });
+    render() {
+      const state = this.state;
+      const mark =
+        state === 'submit' ? c.green(clack.S_STEP_SUBMIT)
+        : state === 'cancel' ? c.red(clack.S_STEP_CANCEL)
+        : state === 'error' ? c.yellow(clack.S_STEP_ERROR)
+        : c.cyan(clack.S_STEP_ACTIVE);
+      const headerBarColor =
+        state === 'submit' ? c.green
+        : state === 'cancel' ? c.red
+        : state === 'error' ? c.yellow
+        : c.cyan;
+      const bodyBarColor = state === 'error' ? c.yellow : c.cyan;
+      const headerBar = `${headerBarColor(clack.S_BAR)}  `;
+      const bodyBar = `${bodyBarColor(clack.S_BAR)}  `;
+      const maxText = Math.max(20, ui.columns() - 3);
+      const [first, ...rest] = titleLines;
+      const [firstHead, ...firstMore] = wrap(first, maxText);
+      const header = [
+        c.gray(clack.S_BAR),
+        `${mark}  ${firstHead}`,
+        ...firstMore.map((part) => `${headerBar}${part}`),
+        ...rest.flatMap((line) => wrap(line, maxText).map((part) => `${headerBar}${part}`)),
+      ];
+      const chosen = this.value ?? [];
+
+      if (state === 'submit') {
+        const summary =
+          options
+            .filter((opt) => chosen.includes(opt.value))
+            .map((opt) => c.dim(opt.label))
+            .join(c.dim(', ')) || c.dim('none');
+        return [...header, `${c.gray(clack.S_BAR)}  ${summary}`].join('\n');
+      }
+
+      if (state === 'cancel') {
+        const summary = options
+          .filter((opt) => chosen.includes(opt.value))
+          .map((opt) => c.dim(opt.label))
+          .join(c.dim(', '));
+        return summary
+          ? [...header, `${c.gray(clack.S_BAR)}  ${summary}`, c.gray(clack.S_BAR)].join('\n')
+          : [...header, c.gray(clack.S_BAR)].join('\n');
+      }
+
+      // Show a pointer on the focused row and always keep "(found)" / "(not found on this computer)" visible
+      // regardless of whether an agent is checked, unchecked, focused, or unfocused.
+      const rows = options.map((opt, idx) => {
+        const active = idx === this.cursor;
+        const selected = chosen.includes(opt.value);
+        const lead = active ? `${c.cyan(pointer)} ` : '  ';
+        const box = selected ? c.green(boxOn) : active ? c.cyan(boxActive) : c.dim(boxOff);
+        const name = active ? c.bold(opt.label) : c.dim(opt.label);
+        const tag = opt.found ? ` ${c.dim('(found)')}` : `  ${c.dim('(not found on this computer)')}`;
+        return `${bodyBar}${lead}${box} ${name}${tag}`;
+      });
+      const footer = `${bodyBar}${c.dim('↑/↓')} to navigate • ${c.dim('Space:')} select • ${c.dim('Enter:')} confirm`;
+      return [...header, ...rows, footer, bodyBarColor(clack.S_BAR_END), ''].join('\n');
+    },
+  }).prompt();
   if (clack.isCancel(picked)) return null;
   return picked;
 }

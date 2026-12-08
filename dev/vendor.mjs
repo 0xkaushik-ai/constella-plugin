@@ -17,7 +17,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-vendor-'));
 try {
   fs.writeFileSync(path.join(work, 'package.json'), '{"private":true,"type":"module"}\n');
   execFileSync('npm', ['install', '--no-audit', '--no-fund', `${KIT}@${KIT_VERSION}`, 'esbuild@0.25'], { cwd: work, stdio: 'inherit' });
-  fs.writeFileSync(path.join(work, 'entry.mjs'), `export * from '${KIT}';\n`);
+  fs.writeFileSync(path.join(work, 'entry.mjs'), `export * from '${KIT}';\nexport { MultiSelectPrompt } from '@clack/core';\n`);
   const banner = `// ${KIT} ${KIT_VERSION} and what it needs, bundled into one file by \`npm run vendor\`. Do not edit by hand.\n// MIT licensed: see clack.LICENSE next to this file. Needs Node 20.12 or newer.`;
   execFileSync(
     path.join(work, 'node_modules', '.bin', 'esbuild'),
