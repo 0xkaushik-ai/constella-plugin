@@ -623,17 +623,22 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     const r1 = await setUpOpenCode({ env });
     assert.equal(r1.state, 'ok');
 
-    // Plugin files copied into stable ~/.constella/opencode-plugin folder.
+    // Plugin files copied into stable ~/.constella/opencode-plugin folder, and self-contained (importable outside repo).
     const installedDir = path.join(constellaHome, 'opencode-plugin');
     assert.equal(fs.existsSync(path.join(installedDir, 'index.mjs')), true);
     assert.equal(fs.existsSync(path.join(installedDir, 'client.mjs')), true);
+    const { pathToFileURL } = await import('node:url');
+    const loaded = await import(pathToFileURL(path.join(installedDir, 'index.mjs')).href);
+    assert.equal(loaded.default.id, 'constella-memory');
+    assert.equal(typeof loaded.default.setup, 'function');
 
-    // Config preserves existing plugin, adds constella-memory once, and contains ZERO keys.
+    // Config preserves existing plugin, uses OpenCode v2 `{ package: "file://...", options }` schema, and writes ZERO keys.
     const cfg1 = JSON.parse(fs.readFileSync(path.join(opencodeHome, 'opencode.jsonc'), 'utf8'));
     assert.equal(cfg1.plugins.length, 2);
     assert.equal(cfg1.plugins[0], 'opencode-wakatime');
-    assert.equal(cfg1.plugins[1].id, 'constella-memory');
-    assert.equal(cfg1.plugins[1].source, installedDir);
+    assert.equal(cfg1.plugins[1].package, pathToFileURL(installedDir).href);
+    assert.equal('id' in cfg1.plugins[1], false);
+    assert.equal('source' in cfg1.plugins[1], false);
     assert.equal('token' in (cfg1.plugins[1].options || {}), false);
 
     // Running setup a second time is idempotent (still 2 plugins, preserves custom user options).
@@ -643,7 +648,18 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     assert.equal(r2.state, 'ok');
     const cfg2 = JSON.parse(fs.readFileSync(path.join(opencodeHome, 'opencode.jsonc'), 'utf8'));
     assert.equal(cfg2.plugins.length, 2);
+    assert.equal(cfg2.plugins[1].package, pathToFileURL(installedDir).href);
     assert.equal(cfg2.plugins[1].options.recallMode, 'every_turn');
+
+    // Migrating legacy `{ id: 'constella-memory', source: '...' }` entries preserves options and upgrades schema.
+    const migrated = withOpenCodePlugin(
+      { plugins: ['foo', { id: 'constella-memory', source: '/old/path', options: { recallMode: 'tools' } }] },
+      installedDir,
+    );
+    assert.equal(migrated.plugins.length, 2);
+    assert.equal(migrated.plugins[1].package, pathToFileURL(installedDir).href);
+    assert.equal(migrated.plugins[1].options.recallMode, 'tools');
+    assert.equal('source' in migrated.plugins[1], false);
 
     // Helper check
     const dedup = withOpenCodePlugin({ plugins: ['constella-memory', 'foo'] }, '/tmp/p');

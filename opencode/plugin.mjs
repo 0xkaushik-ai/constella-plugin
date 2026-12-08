@@ -17,12 +17,76 @@
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
 import { execFileSync } from 'node:child_process';
-import { readRepoConfig } from '../scripts/lib/repo.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createClient, resolveConfig } from './client.mjs';
 import { formatFallbackBlock, formatStartBlock, formatTurnRecallBlock } from './format.mjs';
 import { TranscriptManager, latestUserPrompt } from './transcript.mjs';
 
 export const PLUGIN_ID = 'constella-memory';
+
+const TEAM_ID_RE = /^(?:team:)?([A-Za-z0-9._-]{2,80})$/;
+const TOKENISH_RE = /\b(?:csk|cot|cps|cak_live|cak)_[A-Za-z0-9_-]+|Bearer\s+\S+/g;
+
+function normalizeTeamBox(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const match = raw.match(TEAM_ID_RE);
+  return match ? `team:${match[1]}` : '';
+}
+
+function normalizeRepoSlug(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  // Full URL / SSH / host-prefixed remote (e.g. github.com/acme/web) -> strip host.
+  if (value.includes('://') || value.includes('@') || /^[^/:]+\.[^/:]+[:/]/.test(value)) {
+    return normalizeGitRemote(value);
+  }
+  return value.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '').toLowerCase();
+}
+
+/**
+ * Self-contained `<repoTop>/.constella.json` reader (kept local inside `opencode/` so the copied
+ * `~/.constella/opencode-plugin/` directory has zero parent-directory imports).
+ */
+function readRepoConfig(repoTop) {
+  if (!repoTop || typeof repoTop !== 'string') return null;
+  const file = path.join(repoTop, '.constella.json');
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const team = normalizeTeamBox(raw.team);
+    if (!team) return null;
+    const repo = typeof raw.repo === 'string' ? normalizeRepoSlug(raw.repo) : '';
+    let saveTo = team;
+    if (typeof raw.save_to === 'string' && raw.save_to.trim()) {
+      const cleaned = raw.save_to.trim().toLowerCase();
+      if (cleaned === 'me' || cleaned === 'personal') saveTo = 'me';
+      else {
+        const box = normalizeTeamBox(raw.save_to);
+        if (box) saveTo = box;
+      }
+    }
+    const teamName = typeof raw.team_name === 'string' ? raw.team_name.trim().slice(0, 80) : '';
+    return { team, repo, saveTo, teamName, file };
+  } catch {
+    return null;
+  }
+}
+
+/** Optional scrubbed debug log when CONSTELLA_DEBUG=1 (mirrors scripts/lib/debug.mjs). */
+function opencodeDebugLog(env, fields) {
+  if (!['1', 'true', 'yes', 'on'].includes(String(env?.CONSTELLA_DEBUG || '').toLowerCase())) return;
+  try {
+    const dir = env.CONSTELLA_HOME || env.CONSTELLA_CONFIG_DIR || path.join(os.homedir(), '.constella');
+    fs.mkdirSync(dir, { recursive: true });
+    const line = JSON.stringify({ at: new Date().toISOString(), host: 'opencode', ...fields }).replace(TOKENISH_RE, '[key]');
+    fs.appendFileSync(path.join(dir, 'opencode-debug.log'), `${line}\n`);
+  } catch {
+    // Debug logging must never break OpenCode sessions.
+  }
+}
 
 /** Detect `owner/repo` ONLY when `cwd` is genuinely inside a git repository (returns '' outside git). */
 export function detectGitRepo(cwd) {
@@ -229,12 +293,31 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       recallArgs.places = config.defaultPlaces;
     }
 
+    const startT0 = Date.now();
     let res = await client.callTool('memory_recall', recallArgs, { timeoutMs: config.startTimeoutMs });
     if (!res.ok && !config.workspaceId && repoConfig && res.status === 403 && res.code === 'not_a_team_member') {
       teamDenied = true;
+      opencodeDebugLog(mergedOptions.env || process.env, {
+        mode: 'start',
+        outcome: 'team_denied_fallback',
+        status: res.status,
+        code: res.code,
+        repo: detectedRepo,
+        team: repoConfig.team,
+        ms: Date.now() - startT0,
+      });
       res = await client.callTool('memory_recall', { ...recallArgs, scope: 'me' }, { timeoutMs: config.startTimeoutMs });
     }
     if (!res.ok || !res.result || typeof res.result !== 'object') {
+      opencodeDebugLog(mergedOptions.env || process.env, {
+        mode: 'start',
+        outcome: 'fallback',
+        status: res.status,
+        code: res.code,
+        repo: detectedRepo,
+        scope: activeRecallScope(),
+        ms: Date.now() - startT0,
+      });
       st.text = formatFallbackBlock({ workspaceId: activeConfig().workspaceId });
       return st;
     }
@@ -246,6 +329,16 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     });
     st.text = formatted.text;
     st.shownIds = formatted.shownIds;
+    opencodeDebugLog(mergedOptions.env || process.env, {
+      mode: 'start',
+      outcome: 'ok',
+      status: res.status,
+      items: Array.isArray(res.result.sources) ? res.result.sources.length : 0,
+      chars: st.text.length,
+      repo: detectedRepo,
+      scope: activeRecallScope(),
+      ms: Date.now() - startT0,
+    });
     return st;
   }
 

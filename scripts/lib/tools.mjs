@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { homeDir, sameServer } from './credentials.mjs';
 
@@ -377,6 +377,27 @@ export function parseJsonc(raw) {
   return JSON.parse(withoutTrailingCommas);
 }
 
+/** Format a local plugin folder path as a `file://` URL for OpenCode v2 `plugins[].package`. */
+function toOpenCodePluginPackage(pluginSource) {
+  const raw = String(pluginSource || '').trim();
+  if (!raw) return raw;
+  if (raw.startsWith('file://') || raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  if (path.isAbsolute(raw) || raw.startsWith('./') || raw.startsWith('../')) {
+    return pathToFileURL(path.resolve(raw)).href;
+  }
+  return raw;
+}
+
+function isConstellaPluginSpec(value) {
+  const s = String(value || '');
+  return (
+    s === OPENCODE_PLUGIN_ID ||
+    s === '@constella/opencode-plugin' ||
+    s.includes('constella-plugin') ||
+    s.includes('opencode-plugin')
+  );
+}
+
 /** Return a copy of OpenCode's config object with `constella-memory` registered once under `plugins`. */
 export function withOpenCodePlugin(config, pluginSource) {
   const base = config && typeof config === 'object' && !Array.isArray(config) ? { ...config } : {};
@@ -385,20 +406,24 @@ export function withOpenCodePlugin(config, pluginSource) {
   const kept = [];
   for (const entry of existing) {
     if (typeof entry === 'string') {
-      if (entry === OPENCODE_PLUGIN_ID || entry.includes('constella-plugin') || entry.includes('opencode-plugin')) continue;
+      if (isConstellaPluginSpec(entry)) continue;
       kept.push(entry);
       continue;
     }
-    if (entry && typeof entry === 'object' && entry.id === OPENCODE_PLUGIN_ID) {
-      if (entry.options && typeof entry.options === 'object' && !Array.isArray(entry.options)) {
-        prevOptions = { ...entry.options };
+    if (entry && typeof entry === 'object') {
+      const isOldShape = entry.id === OPENCODE_PLUGIN_ID || isConstellaPluginSpec(entry.source);
+      const isNewShape = isConstellaPluginSpec(entry.package);
+      if (isOldShape || isNewShape) {
+        if (entry.options && typeof entry.options === 'object' && !Array.isArray(entry.options)) {
+          prevOptions = { ...entry.options };
+        }
+        continue;
       }
-      continue;
     }
     kept.push(entry);
   }
   const options = { recallMode: 'hybrid', ...(prevOptions || {}) };
-  kept.push({ id: OPENCODE_PLUGIN_ID, source: pluginSource, options });
+  kept.push({ package: toOpenCodePluginPackage(pluginSource), options });
   base.plugins = kept;
   return base;
 }
